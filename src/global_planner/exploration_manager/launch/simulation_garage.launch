@@ -4,6 +4,11 @@
     <!-- set for mid 360 -->
     <arg name="sensing_horizon_mid360" value="60.0" />
     <arg name="use_mid360" value="true" />
+    <!-- true: GPU 渲染节点; false: CPU 渲染节点(无 GPU/内存小时用) -->
+    <arg name="use_gpu" default="true" />
+    <!-- 地图点云: 默认用降采样地图, 原始 garage.pcd(1928 万点)会把内存打满导致 no odom -->
+    <arg name="map_file" default="$(find map_generator)/resource/garage_ds0.3.pcd" />
+    <arg name="downsample_resolution" default="0.1" />
     <!-- trajectory server -->
     <node pkg="waypoint_generator" name="waypoint_generator" type="waypoint_generator"
         output="screen">
@@ -31,6 +36,9 @@
     </node>
     <include file="$(find mars_drone_sim)/launch/garage.launch">
         <arg name="sensing_horizon" value="$(arg sensing_horizon_mid360)" />
+        <arg name="use_gpu_" value="$(arg use_gpu)" />
+        <arg name="map_name" value="$(arg map_file)" />
+        <arg name="downsample_resolution" value="$(arg downsample_resolution)" />
     </include>
 
     <include file="$(find epic_planner)/launch/rviz.launch">

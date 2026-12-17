@@ -104,8 +104,7 @@ void TopoGraph::updateHistoricalOdoms() {
       elem.insert = true;
       elem.path = path;
     } else if (res == ParallelBubbleAstar::REACH_END && !parallel_bubble_astar_->collisionCheck_shortenPath(path)) {
-      ROS_ERROR("err 104");
-      exit(1);
+      elem.insert = false;
     } else {
       elem.insert = false;
     }
@@ -163,8 +162,7 @@ void TopoGraph::updateHistoricalOdoms() {
     }
   }
   // step2 更新odom和上一个odom之间的边
-  static vector<Eigen::Vector3f> path2next_odom_node;
-  path2next_odom_node.push_back(odom_node_->center_);
+  path2next_odom_node_.push_back(odom_node_->center_);
   bool insert = history_odom_nodes_.empty();
   if (!insert) {
     for (int i = history_odom_nodes_.size() - 1; i >= 0; i--) {
@@ -185,9 +183,9 @@ void TopoGraph::updateHistoricalOdoms() {
     insert = false;
   }
   if (insert) {
-    auto path = path2next_odom_node;
+    auto path = path2next_odom_node_;
     parallel_bubble_astar_->collisionCheck_shortenPath(path);
-    path2next_odom_node.clear();
+    path2next_odom_node_.clear();
     TopoNode::Ptr new_odom_node = std::make_shared<TopoNode>();
     new_odom_node->center_ = odom_node_->center_;
     new_odom_node->is_history_odom_node_ = true;
@@ -206,6 +204,11 @@ void TopoGraph::updateHistoricalOdoms() {
         }
       }
     }
+    bool path_ok = !lidar_map_interface_->isPathCrossDoor(path) &&
+                   (history_odom_nodes_.empty() ||
+                    !lidar_map_interface_->isSegmentCrossDoor(
+                        history_odom_nodes_.back()->center_,
+                        new_odom_node->center_));
     // TODO: path节点小于2、不安全
     if (!history_odom_nodes_.empty()) {
       // 将odom-node删除
@@ -220,36 +223,54 @@ void TopoGraph::updateHistoricalOdoms() {
       pre_node->paths_.erase(odom_node_);
       odom_node_->paths_.erase(pre_node);
 
-      pre_node->neighbors_.insert(new_odom_node);
-      new_odom_node->neighbors_.insert(pre_node);
-      double weight;
-      parallel_bubble_astar_->calculatePathCost(path, weight);
-      pre_node->weight_[new_odom_node] = weight;
-      new_odom_node->weight_[pre_node] = weight;
-      pre_node->paths_[new_odom_node] = path;
-      reverse(path.begin(), path.end());
-      new_odom_node->paths_[pre_node] = path;
-      his_odom_dis_vec_.push_back(his_odom_dis_vec_.back() + weight);
+      if (path_ok) {
+        pre_node->neighbors_.insert(new_odom_node);
+        new_odom_node->neighbors_.insert(pre_node);
+        double weight;
+        parallel_bubble_astar_->calculatePathCost(path, weight);
+        pre_node->weight_[new_odom_node] = weight;
+        new_odom_node->weight_[pre_node] = weight;
+        pre_node->paths_[new_odom_node] = path;
+        reverse(path.begin(), path.end());
+        new_odom_node->paths_[pre_node] = path;
+        his_odom_dis_vec_.push_back(his_odom_dis_vec_.back() + weight);
+      } else {
+        his_odom_dis_vec_.push_back(
+            his_odom_dis_vec_.back() +
+            (new_odom_node->center_ - pre_node->center_).norm());
+      }
     } else {
       his_odom_dis_vec_.push_back(0.0);
     }
     history_odom_nodes_.push_back(new_odom_node);
-    path2next_odom_node.push_back(odom_node_->center_);
+    path2next_odom_node_.push_back(odom_node_->center_);
   }
   if (history_odom_nodes_.empty())
     return;
-  auto path = path2next_odom_node;
+  auto path = path2next_odom_node_;
   parallel_bubble_astar_->collisionCheck_shortenPath(path);
   auto pre_node = history_odom_nodes_.back();
-  pre_node->neighbors_.insert(odom_node_);
-  odom_node_->neighbors_.insert(pre_node);
-  double weight;
-  parallel_bubble_astar_->calculatePathCost(path, weight);
-  pre_node->weight_[odom_node_] = weight;
-  odom_node_->weight_[pre_node] = weight;
-  pre_node->paths_[odom_node_] = path;
-  reverse(path.begin(), path.end());
-  odom_node_->paths_[pre_node] = path;
+  bool link_ok = !lidar_map_interface_->isPathCrossDoor(path) &&
+                 !lidar_map_interface_->isSegmentCrossDoor(
+                     pre_node->center_, odom_node_->center_);
+  if (link_ok) {
+    pre_node->neighbors_.insert(odom_node_);
+    odom_node_->neighbors_.insert(pre_node);
+    double weight;
+    parallel_bubble_astar_->calculatePathCost(path, weight);
+    pre_node->weight_[odom_node_] = weight;
+    odom_node_->weight_[pre_node] = weight;
+    pre_node->paths_[odom_node_] = path;
+    reverse(path.begin(), path.end());
+    odom_node_->paths_[pre_node] = path;
+  } else {
+    pre_node->neighbors_.erase(odom_node_);
+    odom_node_->neighbors_.erase(pre_node);
+    pre_node->weight_.erase(odom_node_);
+    odom_node_->weight_.erase(pre_node);
+    pre_node->paths_.erase(odom_node_);
+    odom_node_->paths_.erase(pre_node);
+  }
   // vector<TopoNode::Ptr> hodom2connect;
   PtrPair odomedge2insert;
   for (int i = 0; i < history_odom_nodes_.size() - 1; i++) {

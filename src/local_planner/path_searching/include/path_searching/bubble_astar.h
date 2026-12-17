@@ -59,7 +59,7 @@ public:
   bool is_center;
 
   /* -------------------- */
-  GridNode() { parent = NULL, is_center = false; }
+  GridNode() { safe_bubble = nullptr; parent = nullptr; is_center = false; }
 
   // ~GridNode();
 };
@@ -158,7 +158,7 @@ private:
   LIOInterface::Ptr lidar_map_interface_;
 
   // parameter
-  int allocate_num_;
+  int allocate_num_ = 0;
   double tie_breaker_;
   Eigen::Vector3f origin_;
 };

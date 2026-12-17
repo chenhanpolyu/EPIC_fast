@@ -50,6 +50,7 @@ void LIOInterface::init(ros::NodeHandle &nh) {
 
   lp_->global_box_max_boundary_ = lp_->global_box_min_boundary_vec_[0];
   lp_->global_box_min_boundary_ = lp_->global_box_max_boundary_vec_[0];
+  // 强行让所有box与第一个box相连通
   for (auto &vec : lp_->global_box_min_boundary_vec_) {
     lp_->global_box_min_boundary_.x() =
         vec.x() < lp_->global_box_min_boundary_.x()
@@ -87,6 +88,51 @@ void LIOInterface::init(ros::NodeHandle &nh) {
   nh.param("lidar_perception/fov_viewpoint_up", lp_->fov_vp_up, -0.1);
   nh.param("lidar_perception/fov_viewpoint_down", lp_->fov_vp_down, -0.1);
   nh.getParam("lidar_perception/max_ray_length", lp_->max_ray_length_);
+  nh.param("lidar_perception/max_descent_angle_deg",
+           lp_->max_descent_angle_deg_, 30.0);
+  if (lp_->max_descent_angle_deg_ > 0.0 && lp_->max_descent_angle_deg_ < 89.0) {
+    lp_->max_descent_tan_ =
+        static_cast<float>(std::tan(lp_->max_descent_angle_deg_ * M_PI / 180.0));
+  } else {
+    lp_->max_descent_tan_ = 0.0f;
+  }
+  ROS_INFO("Max descent angle limit: %.1f deg (tan=%.3f)",
+           lp_->max_descent_angle_deg_, lp_->max_descent_tan_);
+  // virtual doors: circular patches defined by center / radius / normal
+  nh.param("virtual_door_num", lp_->virtual_door_num_, 0);
+  nh.param("virtual_door_margin", lp_->virtual_door_margin_, 0.0f);
+  lp_->virtual_doors_.clear();
+  for (int i = 0; i < lp_->virtual_door_num_; i++) {
+    std::vector<double> center, normal;
+    double radius = 0.0;
+    const string prefix = "door_" + to_string(i);
+    if (!nh.getParam(prefix + "/center", center) || center.size() != 3 ||
+        !nh.getParam(prefix + "/radius", radius) ||
+        !nh.getParam(prefix + "/normal", normal) || normal.size() != 3) {
+      ROS_ERROR("Virtual door [%s] is invalid: need center[3], radius and "
+                "normal[3].",
+                prefix.c_str());
+      continue;
+    }
+    VirtualDoor door;
+    door.center_ = Eigen::Vector3f(center[0], center[1], center[2]);
+    door.radius_ = static_cast<float>(radius);
+    Eigen::Vector3f n(normal[0], normal[1], normal[2]);
+    if (n.norm() < 1e-6) {
+      ROS_ERROR("Virtual door [%s] has a zero normal, skipped.", prefix.c_str());
+      continue;
+    }
+    door.normal_ = n.normalized();
+    lp_->virtual_doors_.emplace_back(door);
+    ROS_INFO("Virtual door [%s]: center (%f, %f, %f), radius %f, normal (%f, "
+             "%f, %f)",
+             prefix.c_str(), door.center_.x(), door.center_.y(),
+             door.center_.z(), door.radius_, door.normal_.x(),
+             door.normal_.y(), door.normal_.z());
+  }
+  lp_->virtual_door_num_ = static_cast<int>(lp_->virtual_doors_.size());
+  if (lp_->virtual_door_num_ > 0)
+    ROS_INFO("Loaded %d virtual door(s).", lp_->virtual_door_num_);
   ld_->first_map_flag_ = true;
   // update_trigger_puber_ =
   //     nh.advertise<std_msgs::Empty>("/lio_interface/map_updated", 1);

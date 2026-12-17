@@ -40,7 +40,16 @@ class PlanningVisualization;
 struct FSMParam;
 struct FSMData;
 
-enum EXPL_STATE { INIT, WAIT_TRIGGER, PLAN_TRAJ, CAUTION, EXEC_TRAJ, FINISH, LAND };
+enum EXPL_STATE {
+  INIT,
+  GO_TO_START,
+  WAIT_TRIGGER,
+  PLAN_TRAJ,
+  CAUTION,
+  EXEC_TRAJ,
+  FINISH,
+  LAND
+};
 
 class FastExplorationFSM {
 private:
@@ -60,9 +69,15 @@ private:
   ros::Timer exec_timer_, global_path_update_timer_;
   ros::Subscriber trigger_sub_, map_update_sub_, battary_sub_;
   ros::Publisher stop_pub_, new_pub_, replan_pub_, poly_traj_pub_, heartbeat_pub_, time_cost_pub_, poly_yaw_traj_pub_, static_pub_, state_pub_,
-  land_pub_;
+  land_pub_, finish_pub_, virtual_door_pub_, odom_axes_pub_;
   double total_time_;
-
+  Eigen::Vector3d home_pos_;
+  ros::Time task_start_time_;
+  double task_max_duration_;
+  bool finish_initiated_ = false;
+  ros::Time finish_enter_time_;
+  int consecutive_plan_fail_cnt_ = 0;
+  Eigen::Vector3f last_failed_goal_ = Eigen::Vector3f::Zero();
   /*cloud odom callback*/
   typedef message_filters::sync_policies::ApproximateTime<sensor_msgs::PointCloud2, nav_msgs::Odometry> SyncPolicyCloudOdom;
   typedef shared_ptr<message_filters::Synchronizer<SyncPolicyCloudOdom>> SynchronizerCloudOdom;
@@ -85,6 +100,8 @@ private:
   void triggerCallback(const nav_msgs::PathConstPtr &msg);
   void odometryCallback(const nav_msgs::OdometryConstPtr &msg);
   void stopTraj();
+  void vizVirtualDoors();
+  void vizOdomAxes();
 
   // void goal_cb(const geometry_msgs::PoseStamped::ConstPtr &msg);
   void visualize();
@@ -93,7 +110,11 @@ private:
 public:
   FastExplorationFSM(/* args */) {}
 
-  ~FastExplorationFSM() {}
+  ~FastExplorationFSM() {
+    sync_cloud_odom_.reset();
+    cloud_sub_.reset();
+    odom_sub_.reset();
+  }
 
   void init(ros::NodeHandle &nh, FastExplorationManager::Ptr &explorer);
 

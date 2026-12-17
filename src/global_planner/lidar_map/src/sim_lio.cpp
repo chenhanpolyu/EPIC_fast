@@ -41,8 +41,8 @@ double LIOInterface::getDisToOcc(const Eigen::Vector3f &pt) {
   return getDisToOcc(p);
 }
 void LIOInterface::KNN(const PointType &pt, int k, PointVector &pts,
-                       vector<float> &dis) {
-  ikd_Tree_map.Nearest_Search(pt, k, pts, dis, 10.0);
+                       vector<float> &dis, double max_dist) {
+  ikd_Tree_map.Nearest_Search(pt, k, pts, dis, max_dist);
 }
 void LIOInterface::boxSearch(const Eigen::Vector3f &min_bd,
                              const Eigen::Vector3f &max_bd, PointVector &pts) {
@@ -52,6 +52,32 @@ void LIOInterface::boxSearch(const Eigen::Vector3f &min_bd,
     boxpoint.vertex_max[i] = max_bd(i);
   }
   ikd_Tree_map.Box_Search(boxpoint, pts);
+}
+bool LIOInterface::hasObservedFloorBelow(const Eigen::Vector3f &pt,
+                                         float xy_half, float min_below,
+                                         float max_below, int min_pts) {
+  const bool use_cache =
+      (std::fabs(xy_half - 0.35f) < 1e-4f &&
+       std::fabs(min_below - 0.15f) < 1e-4f &&
+       std::fabs(max_below - 2.4f) < 1e-4f && min_pts == 2);
+  const uint64_t key = use_cache ? packFloorVoxelKey(pt) : 0ULL;
+  if (use_cache) {
+    std::shared_lock<std::shared_timed_mutex> rlk(floor_cache_mtx_);
+    if (observed_floor_voxels_.count(key) > 0)
+      return true;
+  }
+  Eigen::Vector3f min_bd(pt.x() - xy_half, pt.y() - xy_half,
+                         pt.z() - max_below);
+  Eigen::Vector3f max_bd(pt.x() + xy_half, pt.y() + xy_half,
+                         pt.z() - min_below);
+  PointVector pts;
+  boxSearch(min_bd, max_bd, pts);
+  const bool ok = static_cast<int>(pts.size()) >= min_pts;
+  if (ok && use_cache) {
+    std::unique_lock<std::shared_timed_mutex> wlk(floor_cache_mtx_);
+    observed_floor_voxels_.insert(key);
+  }
+  return ok;
 }
 void LIOInterface::updateCloudMapOdometry(
     const sensor_msgs::PointCloud2ConstPtr &msg,
@@ -92,7 +118,7 @@ void LIOInterface::updateCloudMapOdometry(
 
   if (ld_->first_map_flag_) {
     // this->ikd_Tree_map(0.3,0.6,0.2);
-    this->ikd_Tree_map.set_downsample_param(0.1);
+    this->ikd_Tree_map.set_downsample_param(0.2);
     this->ikd_Tree_map.Build(pcl_map);
     ld_->first_map_flag_ = false;
   } else {

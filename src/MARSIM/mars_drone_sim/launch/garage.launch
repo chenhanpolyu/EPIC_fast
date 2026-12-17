@@ -1,11 +1,12 @@
 <launch>
-        <arg name="use_gpu_" value="true" />
+        <!-- true: GPU 渲染节点; false: CPU 渲染节点(无 GPU/WSL 用) -->
+        <arg name="use_gpu_" default="true" />
 
         <arg name="sensing_horizon" />
 
         <arg name="drone_num" value="1" />
         <!-- <arg name="lidar_pitch" value="0.0"/> -->
-        <arg name="lidar_pitch" value="40.0" />
+        <arg name="lidar_pitch" value="25.0" />
 
         <arg name="frame_id" value="world" />
         <arg name="global_cloud_topic" value="/map_generator/global_cloud" />
@@ -14,21 +15,22 @@
 
         <!-- <arg name="map_name" value="$(find map_generator)/resource/factory.pcd"/> -->
         <!-- <arg name="map_name" value="$(find map_generator)/resource/cave.pcd" /> -->
-        <arg name="map_name" value="$(find map_generator)/resource/garage.pcd" />
-        <arg name="downsample_resolution" value="0.1" />
+        <!-- 默认用降采样地图: 原始 garage.pcd 有 1928 万点, map_pub×2 + 渲染节点
+             各加载一份会把内存打满, 渲染节点出不来点云 -> 探索节点一直 "no odom" -->
+        <arg name="map_name" default="$(find map_generator)/resource/garage_ds0.3.pcd" />
+        <arg name="downsample_resolution" default="0.1" />
         <arg name="use_uav_extra_model" value="0" />
 
-        <node pkg="map_generator" name="map_pub" type="map_pub" output="screen"
-                args="$(arg map_name)">
-                <param name="add_boundary" value="0" />
-                <param name="is_bridge" value="0" />
-                <param name="downsample_res" value="0.01" />
-                <param name="map_offset_x" value="0.0" />
-                <param name="map_offset_y" value="0.0" />
-                <param name="map_offset_z" value="0.0" />
-        </node>
-
         <group if="$(arg use_gpu_)">
+                <node pkg="map_generator" name="map_pub" type="map_pub" output="screen"
+                        args="$(arg map_name)">
+                        <param name="add_boundary" value="0" />
+                        <param name="is_bridge" value="0" />
+                        <param name="downsample_res" value="0.01" />
+                        <param name="map_offset_x" value="0.0" />
+                        <param name="map_offset_y" value="0.0" />
+                        <param name="map_offset_z" value="0.0" />
+                </node>
                 <node pkg="map_generator" name="map_pub1" type="map_pub" output="screen"
                         args="$(arg map_name)">
                         <param name="downsample_res" value="0.05" />

@@ -69,21 +69,25 @@ void dynamics::step(double dt)
     //ouler equation
     w_body = w_body + dt * Internal_mat.inverse() * (Torque_body - w_body.cross(Internal_mat*w_body));
 
-    //from angular velocity to quat
-    Eigen::Matrix4d q_transmat;
-    Vector4d quat_temp;
-    quat_temp = q;
-    q_transmat << quat_temp(0), -quat_temp(1), -quat_temp(2), -quat_temp(3),
-                quat_temp(1), quat_temp(0), -quat_temp(3), quat_temp(2),
-                quat_temp(2), quat_temp(3), quat_temp(0), -quat_temp(1),
-                quat_temp(3), -quat_temp(2), quat_temp(1), quat_temp(0);
-    Eigen::Vector4d w_body_withzero, d_q;
-    w_body_withzero << 0, w_body;
-    d_q = 0.5*q_transmat*w_body_withzero;
-    q = q + d_q * dt;
-    q.normalize();
-    Eigen::Quaterniond temp_quaternion(q(0), q(1), q(2), q(3));
-    R_body2world = temp_quaternion.matrix();
+    //from angular velocity to quat (exact exponential map, always unit-norm)
+    double w_norm = w_body.norm();
+    Eigen::Quaterniond q_cur(q(0), q(1), q(2), q(3));
+    Eigen::Quaterniond dq;
+    if (w_norm > 1e-8) {
+        double half_angle = 0.5 * w_norm * dt;
+        double s = sin(half_angle) / w_norm;
+        dq = Eigen::Quaterniond(cos(half_angle), w_body(0) * s, w_body(1) * s, w_body(2) * s);
+    } else {
+        dq = Eigen::Quaterniond(1.0, 0.0, 0.0, 0.0);
+    }
+    Eigen::Quaterniond q_next = q_cur * dq;
+    if (q_next.norm() > 1e-6 && std::isfinite(q_next.w())) {
+        q_next.normalize();
+        q << q_next.w(), q_next.x(), q_next.y(), q_next.z();
+    } else {
+        q << 1.0, 0.0, 0.0, 0.0;
+    }
+    R_body2world = Eigen::Quaterniond(q(0), q(1), q(2), q(3)).matrix();
 }
 
 Vector3d dynamics::getPos()

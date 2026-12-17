@@ -20,6 +20,10 @@ struct FSMData {
   Eigen::Quaterniond odom_orient_;
   float odom_yaw_;
 
+  // preset exploration start point
+  bool has_exploration_start_ = false;
+  Eigen::Vector3f exploration_start_;
+
   Eigen::Vector3d start_pt_, start_vel_, start_acc_, start_yaw_; // start state
   vector<Eigen::Vector3d> start_poss;
   traj_utils::PolyTraj newest_traj_;
@@ -33,6 +37,7 @@ struct FSMParam {
   double replan_time_; // second
   double emergency_replan_control_error;
   double bubble_a_star_resolution;
+  double start_reach_dis_ = 1.0; // distance threshold to the exploration start
 };
 
 struct ExplorationData {

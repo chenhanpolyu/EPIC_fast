@@ -2,13 +2,29 @@
   <arg name="map_name" value="garage" />
 
   <arg name="config_file" default="$(arg map_name).yaml" />
+  <!-- true: GPU 渲染; false: CPU 渲染(无 GPU 或内存小时用) -->
+  <arg name="use_gpu" default="true" />
+  <!-- 地图点云: 默认用降采样地图 garage_ds0.3.pcd(84.8 万点)。
+       原始 garage.pcd 有 1928 万点, 会被 map_pub×2 和渲染节点各加载一份,
+       内存打满后渲染节点出不来点云 -> 探索节点一直 "no odom"。
+       内存充足(>=32GB)时可用完整地图:
+         map_file:=$(find map_generator)/resource/garage.pcd -->
+  <arg name="map_file" default="$(find map_generator)/resource/garage_ds0.3.pcd" />
+  <arg name="downsample_resolution" default="0.1" />
+  <!-- 详细调试日志 -->
+  <arg name="debug_log" default="false" />
 
   <include file="$(find epic_planner)/launch/algorithm.xml">
     <arg name="config_file" value="$(arg config_file)" />
+    <arg name="debug_log" value="$(arg debug_log)" />
   </include>
   <node pkg="plan_manage" name="traj_server" type="traj_server" output="screen">
     <remap from="/position_cmd" to="/planning/pos_cmd" />
   </node>
-  <include file="$(find epic_planner)/launch/simulation_$(arg map_name).launch"/>
+  <include file="$(find epic_planner)/launch/simulation_$(arg map_name).launch">
+    <arg name="use_gpu" value="$(arg use_gpu)" />
+    <arg name="map_file" value="$(arg map_file)" />
+    <arg name="downsample_resolution" value="$(arg downsample_resolution)" />
+  </include>
   
 </launch>

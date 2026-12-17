@@ -65,7 +65,7 @@
                 <param name="polar_resolution" value="0.2" />
                 <param name="yaw_fov" value="70.4" />
                 <param name="vertical_fov" value="77.2" />
-                <param name="min_raylength" value="1.0" />
+                <param name="min_raylength" value="0.2" />
                 <param name="livox_linestep" value="1.4" />
                 <param name="curvature_limit" value="100.0" />
                 <param name="hash_cubesize" value="5.0" />
@@ -108,7 +108,7 @@
                 <param name="polar_resolution" value="0.2" />
                 <param name="yaw_fov" value="360.0" />
                 <param name="vertical_fov" value="90.0" />
-                <param name="min_raylength" value="1.0" />
+                <param name="min_raylength" value="0.2" />
                 <param name="livox_linestep" value="1.4" />
                 <param name="curvature_limit" value="100.0" />
                 <param name="hash_cubesize" value="5.0" />
@@ -152,7 +152,7 @@
                 <param name="polar_resolution" value="0.2" />
                 <param name="yaw_fov" value="360.0" />
                 <param name="vertical_fov" value="90.0" />
-                <param name="min_raylength" value="1.0" />
+                <param name="min_raylength" value="0.2" />
                 <param name="livox_linestep" value="1.4" />
                 <param name="curvature_limit" value="100.0" />
                 <param name="hash_cubesize" value="5.0" />
@@ -199,7 +199,7 @@
                 <param name="polar_resolution" value="0.2" />
                 <param name="yaw_fov" value="70.4" />
                 <param name="vertical_fov" value="77.2" />
-                <param name="min_raylength" value="1.0" />
+                <param name="min_raylength" value="0.2" />
                 <param name="livox_linestep" value="1.4" />
                 <param name="curvature_limit" value="100.0" />
                 <param name="hash_cubesize" value="5.0" />
@@ -226,7 +226,6 @@
 
 
         <!-- VLP-32 -->
-        launch-prefix="gdb --ex run -args"
         <group if="$(eval lidar_type == 'mid360')">
             <node pkg="local_sensing_node" type="pcl_render_node"
                 name="quad$(arg drone_id)_pcl_render_node" output="screen"> <!--  -->
@@ -289,7 +288,7 @@
                 <param name="polar_resolution" value="0.2" />
                 <param name="yaw_fov" value="360.0" />
                 <param name="vertical_fov" value="90.0" />
-                <param name="min_raylength" value="1.0" />
+                <param name="min_raylength" value="0.2" />
                 <param name="livox_linestep" value="1.4" />
                 <param name="curvature_limit" value="100.0" />
                 <param name="hash_cubesize" value="5.0" />
@@ -331,7 +330,7 @@
                 <param name="polar_resolution" value="0.2" />
                 <param name="yaw_fov" value="360.0" />
                 <param name="vertical_fov" value="90.0" />
-                <param name="min_raylength" value="1.0" />
+                <param name="min_raylength" value="0.2" />
                 <param name="livox_linestep" value="1.4" />
                 <param name="curvature_limit" value="100.0" />
                 <param name="hash_cubesize" value="5.0" />
@@ -376,7 +375,7 @@
                 <param name="polar_resolution" value="0.2" />
                 <param name="yaw_fov" value="360.0" />
                 <param name="vertical_fov" value="90.0" />
-                <param name="min_raylength" value="1.0" />
+                <param name="min_raylength" value="0.2" />
                 <param name="livox_linestep" value="1.4" />
                 <param name="curvature_limit" value="100.0" />
                 <param name="hash_cubesize" value="5.0" />

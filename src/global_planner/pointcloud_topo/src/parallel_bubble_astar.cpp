@@ -41,7 +41,7 @@ bool ParallelBubbleAstar::isNodeSafe(Node::Ptr node, const Eigen::Vector3f &bbox
 
   if (radius > 0) {
     int width = (int)((radius * 0.57737) * inv_resolution_) - 1;
-    width = min(0, width);
+    width = std::min(2, std::max(0, width));
     for (int i = -width; i <= width; i++) {
       for (int j = -width; j <= width; j++) {
         for (int k = -width; k <= width; k++) {
@@ -76,11 +76,17 @@ int ParallelBubbleAstar::search(const Eigen::Vector3f &start, const Eigen::Vecto
     if (step <= 1e-2)
       break;
     if (step + goal_r > (goal - curr_pos).norm()) {
-      path.swap(path_tmp);
-      path.push_back((goal + curr_pos) / 2.0);
-      path.push_back(goal);
-      // ROS_INFO("one shot! reach goal");
-      return ParallelBubbleAstar::REACH_END;
+      vector<Eigen::Vector3f> candidate = path_tmp;
+      candidate.push_back((goal + curr_pos) / 2.0);
+      candidate.push_back(goal);
+      // The straight one-shot path is not allowed to cross a virtual door.
+      // If it does, fall through to the A* search below.
+      if (!lidar_map_interface_->isPathCrossDoor(candidate)) {
+        path.swap(candidate);
+        // ROS_INFO("one shot! reach goal");
+        return ParallelBubbleAstar::REACH_END;
+      }
+      break;
     } else {
       curr_pos += step * dir;
       path_tmp.push_back(curr_pos);
@@ -114,10 +120,36 @@ int ParallelBubbleAstar::search(const Eigen::Vector3f &start, const Eigen::Vecto
   std::priority_queue<Node::Ptr, std::vector<Node::Ptr>, NodeCompre> open_set;
   std::unordered_map<Eigen::Vector3i, Node::Ptr, v3i_hash> open_set_map;
   std::unordered_set<Eigen::Vector3i, v3i_hash> close_set, safe_set, danger_set;
-  safe_set.reserve(1000);
-  danger_set.reserve(1000);
-  close_set.reserve(1000);
-  open_set_map.reserve(1000);
+  safe_set.reserve(128);
+  danger_set.reserve(128);
+  close_set.reserve(128);
+  open_set_map.reserve(128);
+  auto isPosSafe = [&](const Eigen::Vector3f &pos, const Eigen::Vector3i &idx) -> bool {
+    if (!lidar_map_interface_->IsInMap(pos))
+      return false;
+    if (pos.x() < bbox_min.x() || pos.y() < bbox_min.y() || pos.z() < bbox_min.z() ||
+        pos.x() > bbox_max.x() || pos.y() > bbox_max.y() || pos.z() > bbox_max.z())
+      return false;
+    if (safe_set.count(idx))
+      return true;
+    if (danger_set.count(idx))
+      return false;
+    double radius = lidar_map_interface_->getDisToOcc(pos) - safe_distance_ - 1e-1;
+    if (radius > 0) {
+      int width = (int)((radius * 0.57737) * inv_resolution_) - 1;
+      width = std::min(2, std::max(0, width));
+      for (int i = -width; i <= width; i++) {
+        for (int j = -width; j <= width; j++) {
+          for (int k = -width; k <= width; k++) {
+            safe_set.insert(idx + Eigen::Vector3i(i, j, k));
+          }
+        }
+      }
+      return true;
+    }
+    danger_set.insert(idx);
+    return false;
+  };
   Node::Ptr curr_node = std::make_shared<Node>();
   Node::Ptr end_node = std::make_shared<Node>();
   curr_node->parent = nullptr;
@@ -153,11 +185,18 @@ int ParallelBubbleAstar::search(const Eigen::Vector3f &start, const Eigen::Vecto
   };
 
   ros::Time t1 = ros::Time::now();
+  const Eigen::Vector3f step_lis[6] = {
+      Eigen::Vector3f(resolution_, 0, 0),  Eigen::Vector3f(-resolution_, 0, 0),
+      Eigen::Vector3f(0, resolution_, 0),  Eigen::Vector3f(0, -resolution_, 0),
+      Eigen::Vector3f(0, 0, resolution_),  Eigen::Vector3f(0, 0, -resolution_),
+  };
+  size_t pop_cnt = 0;
 
   while (!open_set.empty()) {
     auto curr_node = open_set.top();
     double curr_radius = lidar_map_interface_->getDisToOcc(curr_node->position) - safe_distance_;
-    if (arriveGoal(curr_node->position, curr_radius)) {
+    if (arriveGoal(curr_node->position, curr_radius) &&
+        !lidar_map_interface_->isSegmentCrossDoor(curr_node->position, goal)) {
       backtrack(curr_node);
       bool safe = collisionCheck_shortenPath(path);
       if (!safe) {
@@ -169,7 +208,7 @@ int ParallelBubbleAstar::search(const Eigen::Vector3f &start, const Eigen::Vecto
       // 1000 << "ms");
       return ParallelBubbleAstar::REACH_END;
     }
-    if ((ros::Time::now() - t1).toSec() > timeout) {
+    if ((++pop_cnt & 7U) == 0U && (ros::Time::now() - t1).toSec() > timeout) {
       // ROS_ERROR("ParallelBubbleAstar: TIME_OUT");
       return ParallelBubbleAstar::TIME_OUT;
     }
@@ -177,19 +216,8 @@ int ParallelBubbleAstar::search(const Eigen::Vector3f &start, const Eigen::Vecto
     posToIndex(curr_node->position, curr_idx);
     open_set_map.erase(curr_idx);
     close_set.insert(curr_idx);
-    vector<Eigen::Vector3f> step_lis{
-    Eigen::Vector3f(resolution_, 0, 0),  Eigen::Vector3f(-resolution_, 0, 0), Eigen::Vector3f(0, resolution_, 0),
-    Eigen::Vector3f(0, -resolution_, 0), Eigen::Vector3f(0, 0, resolution_),  Eigen::Vector3f(0, 0, -resolution_),
-    };
     Eigen::Vector3f nbr_pos;
-    for (auto &step : step_lis) 
-    // for(int x=-1;x<=1;x++)
-    // for(int y=-1;y<=1;y++)
-    // for(int z=-1;z<=1;z++)
-    {
-      // if(x==0&&y==0&&z==0)
-      //   continue;
-      // Eigen::Vector3f step = Eigen::Vector3f(x*resolution_, y*resolution_, z*resolution_);
+    for (const auto &step : step_lis) {
       nbr_pos = curr_node->position + step;
       Eigen::Vector3i nbr_idx;
       posToIndex(nbr_pos, nbr_idx);
@@ -197,15 +225,16 @@ int ParallelBubbleAstar::search(const Eigen::Vector3f &start, const Eigen::Vecto
 
       if (close_set.find(nbr_idx) != close_set.end())
         continue;
-      auto nei_node = std::make_shared<Node>();
-      nei_node->position = nbr_pos;
-
-      if (!isNodeSafe(nei_node, bbox_min, bbox_max, safe_set, danger_set))
+      if (!isPosSafe(nbr_pos, nbr_idx))
         continue;
-      nei_node->parent = curr_node;
-      double tmp_g_score = step.norm() + curr_node->g_score;
+      if (lidar_map_interface_->isSegmentCrossDoor(curr_node->position, nbr_pos))
+        continue;
+      const double tmp_g_score = step.norm() + curr_node->g_score;
       auto node_iter = open_set_map.find(nbr_idx);
       if (node_iter == open_set_map.end()) {
+        auto nei_node = std::make_shared<Node>();
+        nei_node->position = nbr_pos;
+        nei_node->parent = curr_node;
         nei_node->g_score = tmp_g_score;
         if (!best_result)
           nei_node->f_score = lambda_heu_ * getHeu(nbr_pos, goal) + tmp_g_score;
@@ -215,7 +244,7 @@ int ParallelBubbleAstar::search(const Eigen::Vector3f &start, const Eigen::Vecto
         open_set_map.insert(make_pair(nbr_idx, nei_node));
         open_set.push(nei_node);
       } else if (tmp_g_score < node_iter->second->g_score) {
-        nei_node = node_iter->second;
+        // preserved existing behavior
       } else {
         continue;
       }
@@ -275,6 +304,9 @@ bool ParallelBubbleAstar::collisionCheck_shortenPath(vector<Eigen::Vector3f> &pa
   // return true;
   if (path.size() < 2)
     return false;
+  // A shortened path is rejected if any of its segments crosses a virtual door.
+  if (lidar_map_interface_->isPathCrossDoor(path))
+    return false;
   std::vector<Eigen::Vector3f> path_shorten;
   std::vector<double> raduis_lis;
   for (int i = 0; i < path.size(); i++) {
@@ -307,6 +339,10 @@ bool ParallelBubbleAstar::collisionCheck_shortenPath(vector<Eigen::Vector3f> &pa
   for (auto &idx : indices) {
     path_shorten.emplace_back(path[idx]);
   }
+  // The shortcutting above may introduce a segment that crosses a virtual door.
+  // In that case keep the original (already validated) path.
+  if (lidar_map_interface_->isPathCrossDoor(path_shorten))
+    return true;
   path.swap(path_shorten);
   return true;
 }

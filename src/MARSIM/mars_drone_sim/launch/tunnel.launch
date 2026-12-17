@@ -1,0 +1,66 @@
+<launch>
+        <!-- true: GPU 渲染节点(opengl_render_node); false: CPU 渲染节点(pcl_render_node) -->
+        <arg name="use_gpu_" default="true" />
+
+        <arg name="sensing_horizon" />   <!-- 由上游 launch 传入: 雷达感知距离(m) -->
+
+        <arg name="drone_num" value="1" />        <!-- 无人机数量 -->
+        <arg name="lidar_pitch" value="40.0" />   <!-- 雷达安装俯仰角(deg), 需与 config 里 lidar_perception/lidar_pitch 一致 -->
+
+        <arg name="frame_id" value="world" />
+        <arg name="global_cloud_topic" value="/map_generator/global_cloud" />
+        <arg name="odom_topic" value="/lidar_slam/odom" />
+
+        <arg name="map_name" default="$(find map_generator)/resource/tunnel_filled.pcd" /> <!-- 场景点云 -->
+        <arg name="downsample_resolution" default="0.1" />  <!-- 地图降采样分辨率(m); 太大丢细节, 太小内存/耗时暴涨 -->
+        <arg name="use_uav_extra_model" value="0" />        <!-- 是否把无人机自身模型点也渲染进去 -->
+
+        <!-- GPU 路径: 两个 map_pub(0.01/0.05 降采样) -->
+        <group if="$(arg use_gpu_)">
+                <node pkg="map_generator" name="map_pub" type="map_pub" output="screen"
+                        args="$(arg map_name)">
+                        <param name="add_boundary" value="0" />
+                        <param name="is_bridge" value="0" />
+                        <param name="downsample_res" value="0.01" />
+                        <param name="map_offset_x" value="0.0" />
+                        <param name="map_offset_y" value="0.0" />
+                        <param name="map_offset_z" value="0.0" />
+                </node>
+                <node pkg="map_generator" name="map_pub1" type="map_pub" output="screen"
+                        args="$(arg map_name)">
+                        <param name="downsample_res" value="0.05" />
+                        <param name="map_offset_x" value="0.0" />
+                        <param name="map_offset_y" value="0.0" />
+                        <param name="map_offset_z" value="0.0" />
+                </node>
+        </group>
+        <!-- CPU 路径: 只起一个 map_pub, 避免重复加载整张地图 -->
+        <group unless="$(arg use_gpu_)">
+                <node pkg="map_generator" name="map_pub2" type="map_pub" output="screen"
+                        args="$(arg map_name)">
+                        <param name="downsample_res" value="$(arg downsample_resolution)" />
+                        <param name="map_offset_x" value="0.0" />
+                        <param name="map_offset_y" value="0.0" />
+                        <param name="map_offset_z" value="0.0" />
+                </node>
+        </group>
+
+        <include file="$(find test_interface)/launch/single_drone_with_fuel.xml">
+                <arg name="drone_id" value="0" />
+                <arg name="uav_num_" value="$(arg drone_num)" />
+                <arg name="lidar_type" value="mid360" />   <!-- 雷达型号: avia/mid360/os128/VLP32/os64 -->
+                <!-- 无人机初始位置/朝向 (tunnel 场景: 巷道内, 门前侧) -->
+                <!-- tunnel 场景无人机初始位置 -->
+                <arg name="init_x_" value="3.0" />
+                <arg name="init_y_" value="0.1" />
+                <arg name="init_z_" value="1.0" />
+                <arg name="init_yaw" value="0.0" />
+                <arg name="lidar_pitch_" value="$(arg lidar_pitch)" />
+                <arg name="map_name_" value="$(arg map_name)" />
+                <arg name="downsample_resolution_" value="$(arg downsample_resolution)" />
+                <arg name="odom_topic" value="$(arg odom_topic)" />
+                <arg name="use_gpu" value="$(arg use_gpu_)" />
+                <arg name="use_uav_extra_model_" value="$(arg use_uav_extra_model)" />
+                <arg name="sensing_horizon" value="$(arg sensing_horizon)" />
+        </include>
+</launch>

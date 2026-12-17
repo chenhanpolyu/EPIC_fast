@@ -277,8 +277,13 @@ void opengl_pointcloud_render::read_pointcloud_fromfile(std::string map_filename
     // glfw: initialize and configure
     // ------------------------------
     glfwInit();
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
+    // The shaders (camera.vs / camera.fs / 360camera.vs) are written for
+    // "#version 330 core", so request a 3.3 core context. Requesting 4.6 makes
+    // glfwCreateWindow fail on WSL, where the OpenGL implementation on top of
+    // D3D12 only exposes OpenGL 3.3 (native drivers expose 4.6 and still
+    // provide a 3.3 core context).
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
     glfwWindowHint(GLFW_VISIBLE, GL_FALSE); // invisible window

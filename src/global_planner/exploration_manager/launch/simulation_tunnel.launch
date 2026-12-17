@@ -1,0 +1,82 @@
+<?xml version="1.0"?>
+<launch>
+    <arg name="odom_topic" value="/quad_0/lidar_slam/odom" />
+    <!-- set for mid 360 -->
+    <arg name="sensing_horizon_mid360" value="30.0" />
+    <arg name="use_mid360" value="true" />
+    <!-- true: GPU renderer (opengl_render_node, needs a GPU/OpenGL context);
+         false: CPU renderer (pcl_render_node, no GPU/display required).
+         Override on the command line, e.g. use_gpu:=false -->
+    <arg name="use_gpu" default="true" />
+    <!-- map file and its outer-loop downsample resolution (see tunnel.launch) -->
+    <arg name="map_file" default="$(find map_generator)/resource/tunnel_filled.pcd" />
+    <arg name="downsample_resolution" default="0.1" />
+    <!-- trajectory server -->
+    <node pkg="waypoint_generator" name="waypoint_generator" type="waypoint_generator"
+        output="screen">
+        <remap from="~odom" to="$(arg odom_topic)" />
+        <remap from="~goal" to="/move_base_simple/goal" />
+        <remap from="~traj_start_trigger" to="/traj_start_trigger" />
+        <param name="waypoint_type" value="point" />
+    </node>
+
+    <node pkg="odom_visualization" name="quad0_odom_visualization"
+        type="odom_visualization" output="screen">
+        <remap from="~odom" to="$(arg odom_topic)" />
+        <param name="init_x" value="0.0" />
+        <param name="init_y" value="0.0" />
+        <param name="init_z" value="1.0" />
+        <param name="color/a" value="1.0" />
+        <param name="color/r" value="0.0" />
+        <param name="color/g" value="1.0" />
+        <param name="color/b" value="1.0" />
+        <param name="covariance_scale" value="100.0" />
+        <param name="robot_scale" value="1.0" />
+        <param name="quadrotor_name" value="quad0" />
+        <param name="drone_id" value="0" />
+        <param name="mesh_resource" value="package://odom_visualization/meshes/yunque.dae" />
+    </node>
+    <include file="$(find mars_drone_sim)/launch/tunnel.launch">
+        <arg name="sensing_horizon" value="$(arg sensing_horizon_mid360)" />
+        <arg name="use_gpu_" value="$(arg use_gpu)" />
+        <arg name="map_name" value="$(arg map_file)" />
+        <arg name="downsample_resolution" value="$(arg downsample_resolution)" />
+    </include>
+
+    <!-- ===== 狭窄隧道 / 地下巷道适配 =====
+         虚拟门为圆形平面: 圆心 center / 半径 radius / 法向量 normal，
+         探索阶段无人机不会规划穿过虚拟门的全局路径，可用于封闭巷道入口；
+         飞往 exploration_start 的那段允许穿过虚拟门(例如从巷道外飞入)。
+
+         注意: 这里设置的参数会注册到 exploration_node 私有命名空间，
+         并覆盖 config/tunnel.yaml 中的同名参数。
+    -->
+    <rosparam ns="exploration_node">
+        # ===== 非飞行必需功能的开关 (真机部署建议都设 false 以省算力) =====
+        # enable_viz: RViz 可视化(虚拟门/坐标轴/拓扑盒子/前沿/走廊/轨迹 marker)。
+        #             关掉后这些 marker 完全不构造不发布, 仿真调试时再打开。
+        enable_viz: true
+        # debug_log: 详细诊断日志(见 lidar_map.h 的 debugLogEnabled)。
+        #            由隧道 launch 的 debug_log 参数控制, 这里不重复设置。
+        # ==============================================================
+        # 虚拟门数量, 0 表示不启用
+        virtual_door_num: 1
+        # 每个虚拟门 (序号从 0 开始)
+        # 实际巷道入口在 x=3 处仅覆盖 y∈[-1.0, 1.5], z∈[-0.2, 2.3]。
+        # 取半径 1.8m (y∈[-1.5, 2.1], z∈[-0.8, 2.8]) 封住入口, 避免切开内部西北盲巷 (y∈[4.5, 10.0])。
+        door_0/center: [3.0, 0.3, 1.0]
+        door_0/radius: 1.8
+        door_0/normal: [1.0, 0.0, 0.0]
+        # 判定穿越时叠加到半径上的安全裕度(可选, 默认0)
+        virtual_door_margin: 0.0
+        # 预设探索起始点: 无人机先自主飞行到该点, 再开始自主探索。
+        # 无人机从 (0,-0.5,1.5) 起飞，先穿过虚拟门(x=3)飞到 (4,-1.0,1.5) 再开始探索。
+        exploration_start: [5.0, 0.6, 1.0]
+        # 到达起始点的判定距离(可选, 默认1.0)
+        exploration_start_reach_dis: 1.0
+    </rosparam>
+
+    <include file="$(find epic_planner)/launch/rviz.launch">
+    </include>
+
+</launch>

@@ -1,5 +1,5 @@
 <launch>
-        <arg name="use_gpu_" value="true" />
+        <arg name="use_gpu_" default="true" />
 
         <arg name="sensing_horizon" />
 
@@ -13,21 +13,20 @@
 
 
         <!-- <arg name="map_name" value="$(find map_generator)/resource/factory.pcd"/> -->
-        <arg name="map_name" value="$(find map_generator)/resource/cave.pcd" />
-        <arg name="downsample_resolution" value="0.1" />
+        <arg name="map_name" default="$(find map_generator)/resource/cave.pcd" />
+        <arg name="downsample_resolution" default="0.1" />
         <arg name="use_uav_extra_model" value="0" />
 
-        <node pkg="map_generator" name="map_pub" type="map_pub" output="screen"
-                args="$(arg map_name)">
-                <param name="add_boundary" value="0" />
-                <param name="is_bridge" value="0" />
-                <param name="downsample_res" value="0.01" />
-                <param name="map_offset_x" value="0.0" />
-                <param name="map_offset_y" value="0.0" />
-                <param name="map_offset_z" value="0.0" />
-        </node>
-
         <group if="$(arg use_gpu_)">
+                <node pkg="map_generator" name="map_pub" type="map_pub" output="screen"
+                        args="$(arg map_name)">
+                        <param name="add_boundary" value="0" />
+                        <param name="is_bridge" value="0" />
+                        <param name="downsample_res" value="0.01" />
+                        <param name="map_offset_x" value="0.0" />
+                        <param name="map_offset_y" value="0.0" />
+                        <param name="map_offset_z" value="0.0" />
+                </node>
                 <node pkg="map_generator" name="map_pub1" type="map_pub" output="screen"
                         args="$(arg map_name)">
                         <param name="downsample_res" value="0.05" />

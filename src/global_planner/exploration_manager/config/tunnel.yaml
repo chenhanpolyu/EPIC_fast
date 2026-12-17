@@ -1,0 +1,169 @@
+# =============================================================================
+# tunnel 场景参数 (roslaunch epic_planner tunnel.launch)
+# 通过 algorithm.xml 的 <rosparam> 加载到 /exploration_node 命名空间;
+# simulation_tunnel.launch 里的 <rosparam ns="exploration_node"> 会覆盖同名参数。
+# 每个参数都标注了作用与"调大/调小"的影响, 方便调参。
+# =============================================================================
+
+# ---------- 话题 ----------
+# 里程计话题: 仿真里由 quadrotor_dynamics_node 发布的机体真值; 真机换成 SLAM 输出
+odometry_topic: /quad_0/lidar_slam/odom
+# 激光点云话题: 仿真里是渲染节点输出; 真机换成雷达驱动话题
+cloud_topic: /quad0_pcl_render_node/cloud
+
+# ---------- 全局规划代价权重 (当前没用到, 保持 0) ----------
+global_planning/w_vdir: 2.0      # 速度方向一致性权重(惩罚掉头, 保持沿当前走廊推进)
+global_planning/w_yawdir: 0.0    # 机头朝向权重
+global_planning/w_firstnode: 0.2 # 第一个目标点权重
+
+# ---------- 可视化 (与飞行本身无关, 部署时关掉; 另有总开关 enable_viz) ----------
+view_graph: false                    # 是否可视化拓扑图(点+边), 开销大
+FrontierManager/view_cluster: false  # 是否可视化前沿聚类
+FrontierManager/view_frt: true      # 是否可视化前沿点
+
+# ---------- 拓扑图 (TopoGraph) ----------
+# 分区尺寸(m): 空间切成这么大的格子做增量更新。调大 -> 分区少、updateSkeleton 快;
+# 调小 -> 更新更精细但更慢。
+bubble_topo/init_region_size_x: 2.5
+bubble_topo/init_region_size_y: 2.5
+bubble_topo/init_region_size_z: 2.0
+# 立方体离散尺寸(m): 用多大的小方块试探生成安全球, 越小越精确越慢
+bubble_topo/cube_discrete_size: 0.3
+# 最小球/格子尺寸(m): 决定窄空间能否生成拓扑节点, 窄巷道要调小
+bubble_topo/min_x: 0.2
+bubble_topo/min_y: 0.2
+bubble_topo/min_z: 0.2
+# 拓扑节点合并半径(m): 相邻安全球合并为一个拓扑节点。调大 -> 节点更少更快,
+# 但它同时是 callExplorationPlanner 里"目标点是否已在障碍内"的判定阈值;
+# 大于巷道实际可通行净空(~0.3m) 会一直报 "next goal in occ" 卡死(实测 0.35 会卡)。
+bubble_topo/bubble_min_radius: 0.25
+# 性能: 更新拓扑连接时只为距离 < 该值的潜在邻居做 A* 搜路(<=0 = 不限制)。
+# 节点密时调小可大幅减少 updateRemainedConnections 与 updateOdomNode 的耗时。
+bubble_topo/max_test_nbr_distance: 1.2
+# 性能: getRegionsToUpdate 里对输入激光点云的抽稀步长(每 N 个点取 1 个)。
+# 分区尺寸是米级, 4~8 不改变"哪些分区要更新"的结果, 但省掉逐点哈希查找。
+bubble_topo/region_update_point_stride: 4
+# 按分区增量更新连接: true 时 updateRemainedConnections 只重校验"本帧被激光点
+# 直接命中"的分区内的节点(这些分区的地图内容真的变了), 其余分区的连接保持不变。
+# cave 上 A/B 未见明显差别(该项在 cave 只有 0~2ms), 但也没副作用;
+# tunnel 场景该项原本是百毫秒级, 建议在这里复测后再决定是否常开。
+bubble_topo/incremental_conn_update: true
+# updateRemainedConnections 分片数(另一种提速方式): >1 时每轮只校验 1/N 节点。
+# 实测 N=4 会让拓扑边更新滞后 -> 规划反复失败(PLAN_TRAJ->PLAN_TRAJ 暴涨), 保持 1。
+bubble_topo/remained_conn_shard_num: 1
+# 每个前沿簇最多测多少个候选视点(<=0 不限制)。实测取 4 时
+# remove unreachable 由 9.3/21.6ms 降到 4.0/11.2ms(-57%), 未见副作用。
+ViewpointManager/max_vp_cluster_test: 6
+# 距上一个历史里程计节点超过该距离(m) 才插入新节点
+bubble_topo/odom_node_distance: 3.0
+
+# ---------- 全局路径搜索 (ParallelBubbleAstar) ----------
+# 安全距离(m): 全局路径要求净空 > safe_distance + 0.1。窄巷道必须调小,
+# 否则连起点/目标点都会被判成障碍(实测该巷道净空只有 0.2~0.5m)。
+bubble_astar/safe_distance: 0.2
+
+# ---------- 地图/更新范围 ----------
+max_update_region_num: 12        # 每帧最多更新多少分区(优先空分区, 其次按距离由近及远取前 12 个)
+frontier/candidate_dphi: 0.26    # 前沿候选方向角步长(rad)
+frontier/candidate_znum: 3       # 前沿候选高度层数
+
+# ---------- 雷达感知模型 (应与真机雷达一致) ----------
+lidar_perception/fov_up: 52.0            # 垂直上视场角(deg)
+lidar_perception/fov_down: -7            # 垂直下视场角(deg)
+lidar_perception/lidar_pitch: 40.0       # 雷达安装俯仰角(deg), 与仿真 tunnel.launch 一致
+lidar_perception/fov_viewpoint_up: 52.0  # 视点评价用上视场角
+lidar_perception/fov_viewpoint_down: -7.0  # 视点评价用下视场角
+lidar_perception/max_descent_angle_deg: 30.0  # 最大允许俯冲角(deg), 防止盲降穿底板
+lidar_perception/max_ray_length: 16      # 视点评价射线长度上限(m)
+
+# ---------- 拓扑连接更新时间(s) ----------
+# 更新连接时单次 A* 搜路超时; 失败的搜索会耗满该超时, 直接决定
+# updateRemainedConnections 耗时(2ms -> 1ms 近似减半)。
+parallel_astar/update_connection_timeout: 0.001
+parallel_astar/insert_node_timeout: 0.0015  # 插入新拓扑节点时的搜路超时
+
+# ---------- 前沿检测 (FrontierManager) ----------
+FrontierManager/cell_size: 0.4                  # 前沿检测栅格尺寸(m)
+FrontierManager/noise_cell_range: 1             # 去噪范围(栅格)
+FrontierManager/good_observation_direction_score: 0.3      # 好观测方向最小得分
+FrontierManager/good_observation_force_trust_length: 2.5   # 强制信任长度(m)
+FrontierManager/good_observation_trust_length: 3.8        # 信任长度(m)
+FrontierManager/update_length: 15.0             # 前沿更新范围(m)
+FrontierManager/cluster_max_size: 7.5           # 聚类最大尺寸
+# 聚类最小尺寸: 小于它的前沿簇会被判成 dormant(视为已观测)。
+# 窄巷道的前沿簇本来就小, 默认 2.0 会导致"刚到起点就判定探索完成"(实测需 0.5)。
+FrontierManager/cluster_min_size: 0.5
+FrontierManager/cluster_min_radius: 2.0         # DBSCAN 邻居判定阈值
+FrontierManager/cluster_direction_radius: 0.15  # cos(theta) > 该值归为同类
+FrontierManager/cluster_minmum_point_num: 2     # 聚类最少点数
+
+# ---------- 视点采样 (ViewpointManager) ----------
+ViewpointManager/sample_pillar_min_height: -0.6      # 柱形采样最低高度(m)
+ViewpointManager/sample_pillar_max_height: 1.0       # 最高高度(m)
+ViewpointManager/sample_pillar_height_layer_num: 5   # 高度层数
+ViewpointManager/sample_pillar_min_radius: 0.6       # 柱形最小半径(m)
+ViewpointManager/sample_pillar_max_radius: 2.4       # 柱形最大半径(m)
+ViewpointManager/sample_pillar_radius_layer_num: 8   # 半径层数
+ViewpointManager/sample_pillar_circle_sample_num: 6  # 每层圆周采样点数
+ViewpointManager/local_tsp_size: 5                  # 每轮参与局部 TSP 的簇数上限
+# 候选视点要求的最小净空(m): 原来是硬编码 0.9, 窄巷道会把所有视点过滤掉
+# -> 没有 frontier -> 原地 FINISH。这里做成参数并调小。
+ViewpointManager/min_clearance: 0.32
+
+# ---------- 允许飞行区域 (同时就是 IsInMap 边界, 全局路径不会超出) ----------
+box_num: 1
+# 高度带需收紧到巷道通行范围: 点云天花板/地板有空洞时飞机会"钻"到巷道外
+# (实测放宽到 -3~11 时有 6.3% 轨迹在地图外, 收到 -0.2~3.0 后为 0%)
+box_0/down: [-11.0, -50.0, -0.2]
+box_0/up: [42.0, 19.0, 3.8]
+# 禁飞区: dead_area_num: N, 配合 dead_i/down、dead_i/up 使用
+dead_area_num: 0
+
+# ---------- 任务 ----------
+# 探索结束/超时后的返航点: 必须放在门内, 否则返航路径会被虚拟门挡住
+home: [5.0, 0.6, 1.0]
+task_max_duration: 600.0     # 任务最长时长(s), 超时返航
+
+# ---------- 局部轨迹规划 (MINCO / GCOPTER) ----------
+max_traj_len: 10.0        # 单次规划轨迹最大长度(m)
+DilateRadiusSoft: 0.22    # 轨迹优化的软膨胀半径(应 >= 机体半径)
+DilateRadiusHard: 0.15    # 碰撞检查硬阈值: 净空小于它判为碰撞并重规划。
+                          # 必须 < 巷道实际净空, 否则陷入避障重规划死循环(实测 0.25 会)
+MaxCorridorSize: 3.0      # 飞行走廊最大尺寸(m)
+MaxVelMag: 2.0            # 最大速度(m/s)
+maxBdrMag: 10000.0        # 最大角速度边界
+MaxTiltAngle: 0.5         # 最大姿态倾角(rad)
+MinThrust: 15.0           # 最小推力
+MaxThrust: 22.0           # 最大推力
+VehicleMass: 1.9          # 机体质量(kg)
+GravAcc: 9.8              # 重力加速度
+HorizDrag: 0.0            # 水平阻力系数
+VertDrag: 0.0             # 垂直阻力系数
+ParasDrag: 0.0            # 寄生阻力系数
+SpeedEps: 0.0001          # 速度平滑项
+WeightT: 300.0            # 时间代价权重(调大飞得更快更激进)
+WeightSafeT: 200.0        # 安全时间权重
+# [位置, 速度, 角速度, 倾角, 推力] 权重, 越大越严格
+ChiVec: [1.1e+5, 1.5e+4, 1.1e+4, 1.1e+5, 1.1e+6]
+SmoothingEps: 0.015       # 平滑项系数
+IntegralIntervs: 32       # 积分区间数(调大更精确更慢)
+RelCostTol: 1.1e-6        # 优化收敛阈值
+
+# ---------- 偏航角(yaw) ----------
+# 偏航角轨迹规划(原 YawTrajOpt 的 FOV 采样 + 优化)已整体注释, 现在机头直接跟随
+# 轨迹前进方向(traj_server 里做角速度限幅, 见 max_yaw_rate)。以下参数当前不生效,
+# 保留以便恢复原逻辑。
+yaw_max_vel: 4.0
+yaw_rho_vis: 10000.0
+yaw_time_fwd: 2.5
+
+# ---------- 虚拟门 & 探索起始点 ----------
+# 这两组参数当前设在 simulation_tunnel.launch 的 <rosparam ns="exploration_node"> 中
+# (优先级高于本文件)。如需改到这里, 取消下面注释:
+# virtual_door_num: 1
+# door_0/center: [3.0, 0.3, 1.0]    # 圆心
+# door_0/radius: 9.0                # 半径必须盖住断面飞行带内所有可通行区, 否则会绕过去
+# door_0/normal: [1.0, 0.0, 0.0]    # 平面法向量(无需归一化)
+# virtual_door_margin: 0.0          # 判定穿越时给半径加的安全裕度
+# exploration_start: [5.0, 0.6, 1.0]  # 预设探索起始点(先飞到这里再开始探索)
+# exploration_start_reach_dis: 1.0    # 到达判定距离(m)

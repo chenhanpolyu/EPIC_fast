@@ -205,9 +205,27 @@ public:
   void updateSkeleton();
   void updateHistoricalOdoms();
   void updateOdomNode(Eigen::Vector3f &odom_pos, float &yaw);
+  void pruneCrossDoorEdges();
+  vector<Eigen::Vector3f> path2next_odom_node_;
   Eigen::Vector3f min_bd, max_bd, map_bd_min, map_bd_max;
   double min_x_, min_y_, min_z_; // 最小格子尺寸
   double bubble_min_radius_, frt_bubble_radius_;
+  // 性能参数: 更新拓扑图连接时, 只为距离小于该值的"潜在邻居"做 A* 搜路
+  // (<=0 表示不限制, 保持原行为)。节点很密时能大幅减少搜索次数。
+  double max_test_nbr_distance_ = 0.0;
+  // 性能参数: getRegionsToUpdate 里对输入激光点云的抽稀步长(每 stride 个点取 1 个)。
+  // 分区尺寸是米级, 抽稀几倍不影响"哪些分区需要更新"的结果, 但能省掉逐点哈希查找。
+  int region_update_point_stride_ = 1;
+  // 性能参数: updateRemainedConnections 的分片数。>1 时每轮只校验 1/N 的节点
+  // (轮转推进), 把单帧开销降到 1/N; 全图刷新周期变成 N 个全局规划周期。
+  int remained_conn_shard_num_ = 1;
+  size_t remained_conn_cursor_ = 0;
+  // 性能参数: 按分区增量更新连接。true 时 updateRemainedConnections 只处理
+  // "本帧被激光点直接命中"的分区里的节点(而不是射线扩张后的全部更新分区),
+  // 因为这些才是地图真正发生变化的地方。
+  bool incremental_conn_update_ = false;
+  // 本帧被激光点直接命中的分区(未做射线扩张), 供增量更新使用
+  vector<RegionNode::Ptr> changed_region_arr_;
   double init_region_size_x_, init_region_size_y_, init_region_size_z_; // 初始分区大小
   int x_len, y_len, z_len;                                              // 分区数量
   double max_radius, cube_discrete_size;
@@ -229,6 +247,9 @@ public:
   RegionNode::Ptr getRegionNode(const Eigen::Vector3i &region_idx_);
   bool graphSearch(const TopoNode::Ptr &start_node, const TopoNode::Ptr &end_node, std::vector<TopoNode::Ptr> &path, double time_out,
                    bool kino = false, std::unordered_set<pair<TopoNode::Ptr, TopoNode::Ptr>, PairPtrHash> last_path = {});
+  void computeReachableDistances(const TopoNode::Ptr &start_node,
+                                 std::unordered_map<TopoNode::Ptr, float> &dist_map,
+                                 double time_out = 0.015);
   void init(ros::NodeHandle &nh, LIOInterface::Ptr &lidar_map, ParallelBubbleAstar::Ptr &parallel_bubble_astar);
   void cauculateMemoryConsumption();
   double getPathLength(const vector<TopoNode::Ptr> &topo_path);

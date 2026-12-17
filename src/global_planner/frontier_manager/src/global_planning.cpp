@@ -76,58 +76,118 @@ void FrontierManager::generateTSPViewpoints(Eigen::Vector3f&center,  vector<Topo
     old_clusters_within_consideration[idx[i]]->is_new_cluster_ = false;
     revp_clusters_set.insert(old_clusters_within_consideration[idx[i]]);
   }
+  if (debugLogEnabled()) {
+    int n_reach = 0, n_dormant = 0;
+    for (auto &c : cluster_list_) {
+      if (c->is_reachable_) n_reach++;
+      if (c->is_dormant_) n_dormant++;
+    }
+    ROS_INFO("[FRT] cluster_list_=%zu, reachable=%d, dormant=%d, "
+             "本次考虑(局部TSP)=%d",
+             cluster_list_.size(), n_reach, n_dormant, consider_range);
+  }
   // 附近的+新生成的
   vector<ClusterInfo::Ptr> revp_clusters_vec; // revp: regenerate viewpoint
   revp_clusters_vec.insert(revp_clusters_vec.end(), revp_clusters_set.begin(), revp_clusters_set.end());
   ros::Time t1 = ros::Time::now();
-  omp_set_num_threads(4);
-  // clang-format off
-  #pragma omp parallel for
-  // clang-format on
-  for (auto &cluster : revp_clusters_vec) {
-    initClusterViewpoints(cluster);
-  }
-  ros::Time t2 = ros::Time::now();
-  // cout << "init cluster viewpoint cost: " << (t2 - t1).toSec() * 1000 << "ms" << endl;
 
-  PointVector vp_centers;
-  for (auto &cls : revp_clusters_vec) {
-    for (auto &vpc : cls->vp_clusters_) {
-      vp_centers.emplace_back(vpc.center_.x(), vpc.center_.y(), vpc.center_.z());
-    }
-  }
-  viz_point(vp_centers, "viewpoint_centers");
-
-  removeUnreachableViewpoints(revp_clusters_vec);
-  vector<ClusterInfo::Ptr> clusters_can_be_searched_;
-  for (auto &cluster : revp_clusters_vec) {
-    if (cluster->is_reachable_)
-      clusters_can_be_searched_.push_back(cluster);
-  }
-
-  ros::Time t3 = ros::Time::now();
-  // cout << "remove unreachable cluster cost: " << (t3 - t2).toSec() * 1000 << "ms" << endl;
-  // cout << "revp cluster size: " << revp_clusters_vec.size() << endl;
-  // cout << "reab cluster size: " << clusters_can_be_searched_.size() << endl;
-  // updateHalfSpaces(clusters_can_be_searched_);
   vector<ClusterInfo::Ptr> tsp_clusters;
-  mutex mtx;
   unordered_set<int> cluster2remove;
-  omp_set_num_threads(6);
-  // clang-format off
-  #pragma omp parallel for
-  // clang-format on
-  for (int i = 0; i < clusters_can_be_searched_.size(); i++) {
-    auto cluster = clusters_can_be_searched_[i];
-    selectBestViewpoint(cluster);
-    if (!cluster->is_reachable_)
-      continue;
-    mtx.lock();
-    tsp_clusters.push_back(cluster);
-    if (cluster->is_dormant_) {
-      cluster2remove.insert(i);
+  vector<ClusterInfo::Ptr> clusters_can_be_searched_;
+  ros::Time t2 = t1;
+  ros::Time t3 = t1;
+
+  auto evaluate_candidates = [&](vector<ClusterInfo::Ptr> &candidates,
+                                 vector<ClusterInfo::Ptr> &out_tsp_clusters,
+                                 unordered_set<int> &out_to_remove) {
+    omp_set_num_threads(4);
+    // clang-format off
+    #pragma omp parallel for
+    // clang-format on
+    for (auto &cluster : candidates) {
+      initClusterViewpoints(cluster);
     }
-    mtx.unlock();
+    t2 = ros::Time::now();
+
+    PointVector vp_centers;
+    for (auto &cls : candidates) {
+      for (auto &vpc : cls->vp_clusters_) {
+        vp_centers.emplace_back(vpc.center_.x(), vpc.center_.y(), vpc.center_.z());
+      }
+    }
+    viz_point(vp_centers, "viewpoint_centers");
+
+    removeUnreachableViewpoints(candidates);
+    clusters_can_be_searched_.clear();
+    for (auto &cluster : candidates) {
+      if (cluster->is_reachable_)
+        clusters_can_be_searched_.push_back(cluster);
+    }
+    t3 = ros::Time::now();
+
+    mutex mtx;
+    omp_set_num_threads(6);
+    // clang-format off
+    #pragma omp parallel for
+    // clang-format on
+    for (int i = 0; i < clusters_can_be_searched_.size(); i++) {
+      auto cluster = clusters_can_be_searched_[i];
+      selectBestViewpoint(cluster);
+      if (!cluster->is_reachable_)
+        continue;
+      mtx.lock();
+      out_tsp_clusters.push_back(cluster);
+      if (cluster->is_dormant_) {
+        // 注意: 这里必须存 cluster 的 id_, 下面 remove_if 里是用 cluster->id_ 比对的。
+        // 之前存的是循环下标 i, 会把 id_ 恰好等于该下标的**其它簇**误删掉,
+        // 导致前沿簇被提前清空、无人机没探完就报告结束。
+        out_to_remove.insert(cluster->id_);
+      }
+      mtx.unlock();
+    }
+  };
+
+  evaluate_candidates(revp_clusters_vec, tsp_clusters, cluster2remove);
+
+  // Fallback: before declaring NO_FRONTIER, retry non-dormant clusters that were
+  // previously marked unreachable (e.g. far ahead before the topo graph grew there).
+  if (tsp_clusters.empty()) {
+    vector<ClusterInfo::Ptr> retry_pool;
+    vector<float> retry_dists;
+    for (auto &cluster : cluster_list_) {
+      if (cluster->is_dormant_ || cluster->is_reachable_)
+        continue;
+      retry_pool.push_back(cluster);
+      retry_dists.push_back(graph_->estimateRoughDistance(cluster->center_, cluster->odom_id_));
+    }
+    if (!retry_pool.empty()) {
+      vector<int> ridx(retry_pool.size());
+      for (int i = 0; i < (int)ridx.size(); i++)
+        ridx[i] = i;
+      sort(ridx.begin(), ridx.end(), [&](int a, int b) { return retry_dists[a] < retry_dists[b]; });
+      int retry_n = min(vpp_.local_tsp_size_ * 2, (int)ridx.size());
+      vector<ClusterInfo::Ptr> retry_candidates;
+      retry_candidates.reserve(retry_n);
+      for (int i = 0; i < retry_n; i++) {
+        retry_pool[ridx[i]]->is_reachable_ = true;
+        retry_candidates.push_back(retry_pool[ridx[i]]);
+      }
+      evaluate_candidates(retry_candidates, tsp_clusters, cluster2remove);
+      if (debugLogEnabled()) {
+        ROS_INFO("[FRT] fallback retry %d/%zu unreachable clusters -> revived %zu viewpoints",
+                 retry_n, retry_pool.size(), tsp_clusters.size());
+        if (tsp_clusters.empty()) {
+          int show_n = min(5, (int)retry_candidates.size());
+          for (int i = 0; i < show_n; i++) {
+            auto &c = retry_candidates[i];
+            ROS_INFO_THROTTLE(2.0,
+                              "[FRT] retry cluster %d center=(%.2f,%.2f,%.2f) cells=%zu vp_clusters=%zu reachable=%d",
+                              c->id_, c->center_.x(), c->center_.y(), c->center_.z(),
+                              c->cells_.size(), c->vp_clusters_.size(), (int)c->is_reachable_);
+          }
+        }
+      }
+    }
   }
   // 飞到但看不到，说明odom漂了，这篇工作不处理，直接跳过
   cluster_list_.remove_if([&](ClusterInfo::Ptr cluster) {
@@ -154,7 +214,10 @@ void FrontierManager::generateTSPViewpoints(Eigen::Vector3f&center,  vector<Topo
     idx2.push_back(i);
   }
   sort(idx2.begin(), idx2.end(), [&](int a, int b) { return distance2odom2[a] < distance2odom2[b]; });
-  float mean_distance = accumulate(distance2odom2.begin(), distance2odom2.end(), 0.0) / distance2odom2.size();
+  float mean_distance = distance2odom2.empty()
+                            ? 0.0f
+                            : accumulate(distance2odom2.begin(), distance2odom2.end(), 0.0) /
+                                  distance2odom2.size();
   viewpoints.clear();
   for (int i = 0; i < (int)idx2.size(); i++) {
     // 剔除异常值
@@ -166,6 +229,11 @@ void FrontierManager::generateTSPViewpoints(Eigen::Vector3f&center,  vector<Topo
     vp_node->yaw_ = tsp_clusters[idx2[i]]->best_vp_yaw_;
     viewpoints.push_back(vp_node);
   }
+  if (debugLogEnabled())
+    ROS_INFO("[FRT] 可搜索簇=%zu, selectBestViewpoint 后可用簇=%zu, "
+             "最终 viewpoints=%zu",
+             clusters_can_be_searched_.size(), tsp_clusters.size(),
+             viewpoints.size());
   ROS_INFO("vp cluster cost: %fms  ,remove unreachable cost: %fms, select vp cost: %fms", (t2 - t1).toSec() * 1000, (t3 - t2).toSec() * 1000,
            (t4 - t3).toSec() * 1000);
 }

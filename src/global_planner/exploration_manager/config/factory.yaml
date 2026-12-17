@@ -25,7 +25,7 @@ frontier/candidate_dphi: 0.26
 frontier/candidate_znum: 3
 lidar_perception/fov_up: 52.0
 lidar_perception/fov_down: -7.0
-lidar_perception/lidar_pitch: 40.0
+lidar_perception/lidar_pitch: 25.0
 lidar_perception/fov_viewpoint_up: 48.0
 lidar_perception/fov_viewpoint_down: -5.0
 lidar_perception/max_ray_length: 30
@@ -80,3 +80,19 @@ RelCostTol: 1.1e-6
 yaw_max_vel: 4.0 # 角速度限制, 要大
 yaw_rho_vis: 10000.0
 yaw_time_fwd: 2.5
+
+# ===== 虚拟门 & 探索起始点 (狭窄隧道/地下巷道适配) =====
+# 虚拟门是圆形平面(圆盘), 由圆心 center、半径 radius、法向量 normal 定义。
+# 探索阶段无人机不会规划穿过任何虚拟门的全局路径, 可用来封闭巷道入口, 防止无人机飞出。
+# virtual_door_num: 1
+# door_0/center: [0.0, 0.0, 1.0]
+# door_0/radius: 1.5
+# door_0/normal: [1.0, 0.0, 0.0]
+# 判定穿越时在半径上额外增加的安全裕度(可选, 默认0)
+# virtual_door_margin: 0.0
+
+# 预设探索起始点: 无人机先自主飞行到该点, 再开始自主探索。
+# 飞往起始点的这段允许穿过虚拟门(例如从巷道外飞入)。不设置则退化为手动触发探索。
+# exploration_start: [-12.0, 0.0, 1.0]
+# 到达起始点的判定距离(可选, 默认1.0)
+# exploration_start_reach_dis: 1.0

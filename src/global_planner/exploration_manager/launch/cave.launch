@@ -2,13 +2,29 @@
   <arg name="map_name" value="cave" />
 
   <arg name="config_file" default="$(arg map_name).yaml" />
+  <!-- true: GPU LiDAR renderer; false: CPU renderer (use on machines without a GPU) -->
+  <arg name="use_gpu" default="true" />
+  <!-- 地图点云. 原始 cave.pcd 有 ~5000 万点(600MB): map_pub×2 + 渲染节点会各加载
+       一份(实测各 4GB+), 在 14GB 内存/WSL 上会把机器打满, 渲染节点来不及出点云 ->
+       探索节点一直 "no odom"。所以默认改用降采样地图 cave_ds0.3.pcd(89 万点);
+       内存充足(>=32GB)且要最高精度时再显式传:
+         map_file:=$(find map_generator)/resource/cave.pcd -->
+  <arg name="map_file" default="$(find map_generator)/resource/cave_ds0.3.pcd" />
+  <arg name="downsample_resolution" default="0.1" />
+  <!-- 详细调试日志(部署时保持 false) -->
+  <arg name="debug_log" default="false" />
 
   <include file="$(find epic_planner)/launch/algorithm.xml">
     <arg name="config_file" value="$(arg config_file)" />
+    <arg name="debug_log" value="$(arg debug_log)" />
   </include>
   <node pkg="plan_manage" name="traj_server" type="traj_server" output="screen">
     <remap from="/position_cmd" to="/planning/pos_cmd" />
   </node>
-  <include file="$(find epic_planner)/launch/simulation_$(arg map_name).launch"/>
+  <include file="$(find epic_planner)/launch/simulation_$(arg map_name).launch">
+    <arg name="use_gpu" value="$(arg use_gpu)" />
+    <arg name="map_file" value="$(arg map_file)" />
+    <arg name="downsample_resolution" value="$(arg downsample_resolution)" />
+  </include>
   
 </launch>

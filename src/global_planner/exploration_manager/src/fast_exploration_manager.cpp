@@ -95,20 +95,34 @@ double FastExplorationManager::getPathCost(TopoNode::Ptr &n1,
                    0.5 * fabs(path[i + 1].z() - path[i].z()));
     len_cost /= (ep_->v_max_ / 2.0);
 
-    // if (v1.norm() > 1e-3) {
-    //   Eigen::Vector3f dir = n2->center_ - n1->center_;
-    //   dir.normalize();
-    //   Eigen::Vector3f v_dir = v1.normalized().cast<float>();
-    //   float yaw1 = atan2(dir.y(), dir.x());
-    //   float yaw2 = atan2(v_dir.y(), v_dir.x());
-    //   float diff = yaw1 - yaw2;
-    //   while (diff > M_PI)
-    //     diff -= 2.0 * M_PI;
-    //   while (diff < -M_PI)
-    //     diff += 2.0 * M_PI;
-    //   dir_cost = ep_->w_vdir_ * (fabs(diff) /
-    //   planner_manager_->gcopter_config_->yaw_max_vel);
-    // }
+    if (v1.norm() > 1e-3) {
+      Eigen::Vector3f dir = n2->center_ - n1->center_;
+      if (path.size() >= 2) {
+        for (size_t k = 1; k < path.size(); ++k) {
+          Eigen::Vector3f seg = path[k] - path[0];
+          if (seg.norm() >= 0.5f) {
+            dir = seg;
+            break;
+          }
+        }
+      }
+      double lenNext = (n2->center_ - n1->center_).norm();
+      float yaw1 = atan2(dir.y(), dir.x());
+      float yaw2 = atan2(v1.y(), v1.x());
+      float diff = yaw1 - yaw2;
+      while (diff > M_PI)
+        diff -= 2.0 * M_PI;
+      while (diff < -M_PI)
+        diff += 2.0 * M_PI;
+      double dxy = dir.head(2).norm();
+      double vertical_angle =
+          dxy > 1e-3 ? pcl::rad2deg(atan(dir.z() / dxy))
+                     : (dir.z() < 0 ? -90.0 : 90.0);
+      dir_cost = ep_->w_vdir_ * (std::max(1.0, v1.norm()) * fabs(diff) +
+      (fabs(diff) / planner_manager_->gcopter_config_->yaw_max_vel)) +
+      (lenNext < 0.15 ? 1e3 : 0.0) +
+      (vertical_angle < (-32.0) ? 1e3 : 0.0);
+    }
 
     // if (path.size() >= 2) {
     //   planner_manager_->calculateTimelb(path, yaw1, yaw2, yaw_cost);
@@ -118,8 +132,128 @@ double FastExplorationManager::getPathCost(TopoNode::Ptr &n1,
     return len_cost + dir_cost;
     // return len_cost + dir_cost;
   };
+  auto quantize = [&](const Eigen::Vector3f &p) -> Eigen::Vector3i {
+    return Eigen::Vector3i(
+        static_cast<int>(std::floor(p.x() / path_cache_res_)),
+        static_cast<int>(std::floor(p.y() / path_cache_res_)),
+        static_cast<int>(std::floor(p.z() / path_cache_res_)));
+  };
+  auto lessVec = [](const Eigen::Vector3i &a, const Eigen::Vector3i &b) {
+    if (a.x() != b.x()) return a.x() < b.x();
+    if (a.y() != b.y()) return a.y() < b.y();
+    return a.z() < b.z();
+  };
+
+  Eigen::Vector3i k1 = quantize(n1->center_);
+  Eigen::Vector3i k2 = quantize(n2->center_);
+  bool reversed = false;
+  PathCacheKey key{k1, k2};
+  if (lessVec(k2, k1)) {
+    key = PathCacheKey{k2, k1};
+    reversed = true;
+  }
+
   vector<Eigen::Vector3f> path;
-  int res = planner_manager_->fast_searcher_->topoSearch(n1, n2, 1e-2, path);
+  int res = BubbleAstar::NO_PATH;
+  bool hit = false;
+  const ros::Time now = ros::Time::now();
+  const double safe_d = planner_manager_->parallel_path_finder_->safe_distance_;
+
+  if (k1 != k2) {
+    PathCacheEntry cached;
+    bool found = false;
+    {
+      std::lock_guard<std::mutex> lk(path_cache_mtx_);
+      auto it = path_cache_.find(key);
+      if (it != path_cache_.end()) {
+        const double entry_ttl =
+            it->second.reachable ? path_cache_ttl_ : path_cache_neg_ttl_;
+        if ((now - it->second.stamp).toSec() <= entry_ttl) {
+          cached = it->second;
+          found = true;
+        } else {
+          path_cache_.erase(it);
+        }
+      }
+    }
+    if (found) {
+      if (!cached.reachable) {
+        hit = true;
+        cache_hits_++;
+        res = BubbleAstar::NO_PATH;
+      } else {
+        bool clear = true;
+        for (const auto &pt : cached.path) {
+          if (planner_manager_->lidar_map_interface_->getDisToOcc(pt) < safe_d) {
+            clear = false;
+            break;
+          }
+        }
+        if (!clear) {
+          std::lock_guard<std::mutex> lk(path_cache_mtx_);
+          path_cache_.erase(key);
+        } else {
+          hit = true;
+          cache_hits_++;
+          path = cached.path;
+          if (reversed) {
+            std::reverse(path.begin(), path.end());
+          }
+          res = BubbleAstar::REACH_END;
+          if (planner_manager_->lidar_map_interface_->isPathCrossDoor(path) ||
+              planner_manager_->lidar_map_interface_->isPathSteepDescent(path, 0.30f)) {
+            res = BubbleAstar::NO_PATH;
+          }
+        }
+      }
+    }
+  }
+
+  if (!hit) {
+    cache_misses_++;
+    res = planner_manager_->fast_searcher_->topoSearch(n1, n2, 1e-2, path);
+    if (res == BubbleAstar::REACH_END &&
+        planner_manager_->lidar_map_interface_->isPathCrossDoor(path)) {
+      res = BubbleAstar::NO_PATH;
+    }
+    if (res == BubbleAstar::REACH_END &&
+        planner_manager_->lidar_map_interface_->isPathSteepDescent(path, 0.30f)) {
+      res = BubbleAstar::NO_PATH;
+    }
+    if (res == BubbleAstar::REACH_END && k1 != k2 && path.size() >= 2) {
+      double wlen = 0.0;
+      for (size_t i = 0; i + 1 < path.size(); ++i) {
+        wlen += (path[i + 1] - path[i]).norm() +
+                0.5 * std::fabs(path[i + 1].z() - path[i].z());
+      }
+      vector<Eigen::Vector3f> stored_path = path;
+      if (reversed) {
+        std::reverse(stored_path.begin(), stored_path.end());
+      }
+      std::lock_guard<std::mutex> lk(path_cache_mtx_);
+      if (path_cache_.size() >= path_cache_max_entries_) {
+        for (auto it = path_cache_.begin(); it != path_cache_.end();) {
+          const double entry_ttl =
+              it->second.reachable ? path_cache_ttl_ : path_cache_neg_ttl_;
+          if ((now - it->second.stamp).toSec() > entry_ttl) {
+            it = path_cache_.erase(it);
+          } else {
+            ++it;
+          }
+        }
+        if (path_cache_.size() >= path_cache_max_entries_) {
+          path_cache_.clear();
+        }
+      }
+      path_cache_[key] =
+          PathCacheEntry{std::move(stored_path), wlen, now, true};
+    } else if (res == BubbleAstar::NO_PATH && k1 != k2) {
+      std::lock_guard<std::mutex> lk(path_cache_mtx_);
+      if (path_cache_.size() < path_cache_max_entries_) {
+        path_cache_[key] = PathCacheEntry{{}, 0.0, now, false};
+      }
+    }
+  }
   return estimateCost(n1, v1, yaw1, n2, yaw2, res, path);
 }
 
@@ -139,7 +273,9 @@ double FastExplorationManager::getPathCostWithoutTopo(TopoNode::Ptr &n1,
 }
 
 int FastExplorationManager::planGlobalPath(const Eigen::Vector3d &pos,
-                                           const Eigen::Vector3d &vel) {
+                                           const Eigen::Vector3d &vel,
+                                           const Eigen::Vector3d &home,
+                                           bool task_time_out) {
   bool bm_without_topo = false;
   auto estimiateVdirCost = [&](const TopoNode::Ptr &n1,
                                const Eigen::Vector3d &v1,
@@ -162,14 +298,90 @@ int FastExplorationManager::planGlobalPath(const Eigen::Vector3d &pos,
   frontier_manager_ptr_->generateTSPViewpoints(
       planner_manager_->topo_graph_->odom_node_->center_, viewpoints);
 
+  const double home_reach_thresh = 0.35;
+  double distToHome = (home - pos).norm();
   if (viewpoints.empty()) {
-    planner_manager_->graph_visualizer_->vizTour({}, VizColor::RED, "global");
-    return NO_FRONTIER;
+    if (debugLogEnabled())
+      ROS_WARN_THROTTLE(
+          2.0,
+          "[planGlobalPath] 没有可用 viewpoint(frontier): distToHome=%.2f m -> %s",
+          distToHome,
+          distToHome > home_reach_thresh ? "返航 home" : "判定探索完成 (NO_FRONTIER)");
+    planner_manager_->topo_graph_->removeNodes(viewpoints);
+    if (distToHome > home_reach_thresh) {
+      ed_->global_tour_.clear();
+      ed_->global_tour_.emplace_back(pos.cast<float>());
+      ed_->global_tour_.emplace_back(home.cast<float>());
+      planner_manager_->local_data_.end_yaw_ = 0.0;
+      if (vizEnabled())
+        planner_manager_->graph_visualizer_->vizTour(ed_->global_tour_,
+                                                     VizColor::RED, "global");
+      updateGoalNode();
+      return SUCCEED;
+    } else {
+      if (vizEnabled())
+        planner_manager_->graph_visualizer_->vizTour({}, VizColor::RED,
+                                                     "global");
+      return NO_FRONTIER;
+    }
   }
 
   ros::Time t1 = ros::Time::now();
-  planner_manager_->topo_graph_->insertNodes(viewpoints, false);
-  updateGoalNode();
+  TopoNode::Ptr home_node = make_shared<TopoNode>();
+  home_node->is_viewpoint_ = true;
+  home_node->center_ = home.cast<float>();
+  home_node->yaw_ = 0.0f;
+  vector<TopoNode::Ptr> nodes_to_insert = viewpoints;
+  Eigen::Vector3i home_idx;
+  planner_manager_->topo_graph_->getIndex(home_node->center_, home_idx);
+  bool home_node_inserted =
+      (planner_manager_->topo_graph_->getRegionNode(home_idx) != nullptr);
+  if (home_node_inserted) {
+    nodes_to_insert.push_back(home_node);
+  }
+  planner_manager_->topo_graph_->insertNodes(nodes_to_insert, true);
+  vector<TopoNode::Ptr> fallback_nodes;
+  for (auto &nd : nodes_to_insert) {
+    if (nd && nd->neighbors_.size() < 2) {
+      fallback_nodes.push_back(nd);
+    }
+  }
+  if (!fallback_nodes.empty()) {
+    planner_manager_->topo_graph_->removeNodes(fallback_nodes);
+    planner_manager_->topo_graph_->insertNodes(fallback_nodes, false);
+  }
+  if (home_node_inserted && home_node->neighbors_.empty() &&
+      !planner_manager_->topo_graph_->history_odom_nodes_.empty()) {
+    TopoNode::Ptr best_hodom = nullptr;
+    float best_d = 3.0f;
+    for (auto &hodom : planner_manager_->topo_graph_->history_odom_nodes_) {
+      if (!hodom) continue;
+      float d = (hodom->center_ - home_node->center_).norm();
+      if (d < best_d &&
+          !planner_manager_->lidar_map_interface_->isSegmentCrossDoor(
+              home_node->center_, hodom->center_)) {
+        best_d = d;
+        best_hodom = hodom;
+      }
+    }
+    if (best_hodom) {
+      vector<Eigen::Vector3f> hpath{home_node->center_, best_hodom->center_};
+      home_node->neighbors_.insert(best_hodom);
+      best_hodom->neighbors_.insert(home_node);
+      home_node->paths_[best_hodom] = hpath;
+      home_node->weight_[best_hodom] = best_d;
+      std::reverse(hpath.begin(), hpath.end());
+      best_hodom->paths_[home_node] = hpath;
+      best_hodom->weight_[home_node] = best_d;
+    }
+  }
+  auto cleanup_nodes = [&]() {
+    planner_manager_->topo_graph_->removeNodes(nodes_to_insert);
+  };
+  if (ed_->global_tour_.size() > 1 &&
+      ed_->next_goal_node_->neighbors_.size() < 2) {
+    updateGoalNode();
+  }
   ros::Time t2 = ros::Time::now();
   cout << "insert viewpoint to graph time: " << (t2 - t1).toSec() * 1000
        << " ms" << endl;
@@ -195,25 +407,15 @@ int FastExplorationManager::planGlobalPath(const Eigen::Vector3d &pos,
   }
 
   ros::Time t_start_cvp_1 = ros::Time::now();
-  omp_set_num_threads(4);
+  omp_set_num_threads(8);
   // clang-format off
-  #pragma omp parallel for
+  #pragma omp parallel for schedule(dynamic, 1)
   // clang-format on
   for (int i = 0; i < viewpoints.size(); ++i) {
-    if (last_goal_reachable) {
-      distance_lastgoal2vp[i] =
-          getPathCost(ed_->next_goal_node_, Eigen::Vector3d::Zero(),
-                      viewpoints[i]->yaw_, viewpoints[i], viewpoints[i]->yaw_);
-      distance_odom2vp[i] =
-          getPathCost(planner_manager_->topo_graph_->odom_node_, vel, curr_yaw,
-                      viewpoints[i], viewpoints[i]->yaw_);
-
-    } else {
-      distance_lastgoal2vp[i] =
-          getPathCost(planner_manager_->topo_graph_->odom_node_, vel, curr_yaw,
-                      viewpoints[i], viewpoints[i]->yaw_);
-      distance_odom2vp[i] = distance_lastgoal2vp[i];
-    }
+    distance_odom2vp[i] =
+        getPathCost(planner_manager_->topo_graph_->odom_node_, vel, curr_yaw,
+                    viewpoints[i], viewpoints[i]->yaw_);
+    distance_lastgoal2vp[i] = distance_odom2vp[i];
   }
   ros::Time t_end_cvp_1 = ros::Time::now();
   if (bm_without_topo) {
@@ -244,24 +446,53 @@ int FastExplorationManager::planGlobalPath(const Eigen::Vector3d &pos,
     cout << "cost mat point cloud: " << cost_mat_without_topo << "ms" << endl;
   }
 
+  const ros::Time now_fg = ros::Time::now();
+  failed_goals_.erase(
+      std::remove_if(failed_goals_.begin(), failed_goals_.end(),
+                     [&](const FailedGoalEntry &e) {
+                       return (now_fg - e.stamp).toSec() >= e.ttl;
+                     }),
+      failed_goals_.end());
+
   vector<TopoNode::Ptr> viewpoint_reachable;
   vector<double> viewpoint_reachable_distance, viewpoint_reachable_distance2;
-  for (int i = 0; i < distance_lastgoal2vp.size(); ++i) {
+  for (int i = 0; i < viewpoints.size(); ++i) {
     if (distance_odom2vp[i] > 2e3)
       continue;
-    if (last_goal_reachable) {
-      viewpoint_reachable_distance.emplace_back(distance_lastgoal2vp[i]);
-
-    } else {
-      viewpoint_reachable_distance.emplace_back(distance_odom2vp[i]);
-    }
+    if (isGoalFailed(viewpoints[i]->center_, now_fg))
+      continue;
+    viewpoint_reachable_distance.emplace_back(distance_odom2vp[i]);
     viewpoint_reachable_distance2.emplace_back(distance_odom2vp[i]);
     viewpoint_reachable.emplace_back(viewpoints[i]);
   }
 
+  if (task_time_out ||
+      (viewpoint_reachable.empty() && distToHome > home_reach_thresh)) {
+    ed_->global_tour_.clear();
+    ed_->global_tour_.emplace_back(pos.cast<float>());
+    ed_->global_tour_.emplace_back(home.cast<float>());
+    planner_manager_->local_data_.end_yaw_ = 0.0;
+    cleanup_nodes();
+    if (vizEnabled())
+      planner_manager_->graph_visualizer_->vizTour(ed_->global_tour_,
+                                                   VizColor::RED, "global");
+    if (task_time_out) {
+        ROS_INFO("Task time out, return home: (%f, %f, %f)",
+             home.x(), home.y(), home.z());
+    } else {
+        ROS_INFO("No reachable viewpoints, return home: (%f, %f, %f)",
+             home.x(), home.y(), home.z());
+    }
+    updateGoalNode();
+    return distToHome > home_reach_thresh ? SUCCEED : NO_FRONTIER;
+  }
+
   if (viewpoint_reachable.empty()) {
-    planner_manager_->topo_graph_->removeNodes(viewpoints);
-    planner_manager_->graph_visualizer_->vizTour({}, VizColor::RED, "global");
+    cleanup_nodes();
+    if (vizEnabled())
+      planner_manager_->graph_visualizer_->vizTour({}, VizColor::RED, "global");
+    ROS_INFO("distance to home: %f, no reachable viewpoints",
+             distToHome);
     return NO_FRONTIER;
   }
 
@@ -269,8 +500,15 @@ int FastExplorationManager::planGlobalPath(const Eigen::Vector3d &pos,
     ed_->global_tour_.clear();
     ed_->global_tour_.emplace_back(pos.cast<float>());
     ed_->global_tour_.emplace_back(viewpoint_reachable.front()->center_);
+    ed_->global_tour_.emplace_back(home.cast<float>());
     planner_manager_->local_data_.end_yaw_ = viewpoint_reachable.front()->yaw_;
-    planner_manager_->topo_graph_->removeNodes(viewpoints);
+    const bool adopted = adoptGoalNodeEdges(viewpoint_reachable.front());
+    cleanup_nodes();
+    if (vizEnabled())
+      planner_manager_->graph_visualizer_->vizTour(ed_->global_tour_,
+                                                   VizColor::RED, "global");
+    if (!adopted)
+      updateGoalNode();
     return SUCCEED;
   }
 
@@ -278,28 +516,60 @@ int FastExplorationManager::planGlobalPath(const Eigen::Vector3d &pos,
   Eigen::MatrixXd mat;
   mat.resize(dim, dim);
   mat.setZero();
+  const bool apply_goal_hysteresis =
+      last_goal_reachable ||
+      (ed_->next_goal_node_->center_ - home.cast<float>()).norm() > 0.5f;
   for (int i = 1; i < dim; ++i) {
-    mat(0, i) = viewpoint_reachable_distance[i - 1];
+    double c = viewpoint_reachable_distance[i - 1];
+    if (apply_goal_hysteresis &&
+        (viewpoint_reachable[i - 1]->center_ - ed_->next_goal_node_->center_)
+                .norm() < 2.0f) {
+      c *= 0.85;
+    }
+    mat(0, i) = c;
   }
 
-  omp_set_num_threads(4);
+  const bool has_home_topo = home_node_inserted && !home_node->neighbors_.empty();
+  if (!has_home_topo) {
+    for (int i = 1; i < dim; ++i) {
+      mat(i, 0) =
+          (viewpoint_reachable[i - 1]->center_ - home.cast<float>()).norm() /
+          (ep_->v_max_ / 2.0);
+    }
+  }
+  vector<pair<int, int>> cost_tasks;
+  cost_tasks.reserve((dim * (dim - 1)) / 2 + dim);
+  for (int i = 1; i < dim; ++i) {
+    for (int j = i + 1; j < dim; ++j) {
+      cost_tasks.emplace_back(i, j);
+    }
+    if (has_home_topo) {
+      cost_tasks.emplace_back(i, 0);
+    }
+  }
+  omp_set_num_threads(8);
   // clang-format off
-  #pragma omp parallel for
+  #pragma omp parallel for schedule(dynamic, 2)
   // clang-format on
-  for (int i = 1; i < dim; i++) {
-    for (int j = i + 1; j < dim; j++) {
+  for (size_t k = 0; k < cost_tasks.size(); ++k) {
+    const int i = cost_tasks[k].first;
+    const int j = cost_tasks[k].second;
+    if (j > 0) {
       mat(i, j) = mat(j, i) = getPathCost(
           viewpoint_reachable[i - 1], Eigen::Vector3d(0, 0, 0),
           viewpoint_reachable[i - 1]->yaw_, viewpoint_reachable[j - 1],
           viewpoint_reachable[j - 1]->yaw_);
+    } else {
+      mat(i, 0) = getPathCost(viewpoint_reachable[i - 1],
+                              Eigen::Vector3d::Zero(),
+                              viewpoint_reachable[i - 1]->yaw_,
+                              home_node, home_node->yaw_);
     }
   }
-  // trick 往远走
-  for (int i = 1; i < dim; ++i) {
-    mat(i, 0) = 2e3 - viewpoint_reachable_distance2[i - 1] * 0.2;
-  }
+
   for (int i = 0; i < dim; ++i) {
-    for (int j = 1; j < dim; ++j) {
+    for (int j = 0; j < dim; ++j) {
+      if (i == j || (i == 0 && j == 0)) continue;
       for (int k = 1; k < dim; ++k) {
         if (mat(i, j) > mat(i, k) + mat(k, j)) {
           mat(i, j) = mat(i, k) + mat(k, j) + 1e-2;
@@ -310,8 +580,17 @@ int FastExplorationManager::planGlobalPath(const Eigen::Vector3d &pos,
   vector<int> indices;
   indices.reserve(dim);
   ros::Time start_tsp = ros::Time::now();
+  uint64_t ch = cache_hits_.load();
+  uint64_t cm = cache_misses_.load();
+  double hit_rate = (ch + cm) > 0 ? (100.0 * ch / (ch + cm)) : 0.0;
+  size_t cache_sz = 0;
+  {
+    std::lock_guard<std::mutex> lk(path_cache_mtx_);
+    cache_sz = path_cache_.size();
+  }
   cout << "calculate tsp cost matrix cost " << (start_tsp - t2).toSec() * 1000
-       << "ms" << endl;
+       << "ms | cache hits=" << ch << " misses=" << cm
+       << " hit_rate=" << hit_rate << "% size=" << cache_sz << endl;
   solveLHK(mat, indices);
   ros::Time end_tsp = ros::Time::now();
   cout << "lkh solver cost: " << (end_tsp - start_tsp).toSec() * 1000 << "ms"
@@ -327,17 +606,23 @@ int FastExplorationManager::planGlobalPath(const Eigen::Vector3d &pos,
       ed_->global_tour_.emplace_back(viewpoint_reachable[i - 1]->center_);
     }
   }
-  if (!last_goal_reachable)
-    last_frame_value = viewpoint_reachable_distance[indices[1]];
+  // always go back home
+  ed_->global_tour_.emplace_back(home.cast<float>());
+  if (!last_goal_reachable && indices.size() > 1 && indices[1] >= 1 &&
+      indices[1] - 1 < static_cast<int>(viewpoint_reachable_distance.size())) {
+    last_frame_value = viewpoint_reachable_distance[indices[1] - 1];
+  }
 
   ros::Time end = ros::Time::now();
-  planner_manager_->topo_graph_->removeNodes(viewpoints);
-  planner_manager_->graph_visualizer_->vizTour(ed_->global_tour_, VizColor::RED,
-                                               "global");
-
-  planner_manager_->local_data_.end_yaw_ =
-      viewpoint_reachable[indices[1] - 1]->yaw_;
-  updateGoalNode();
+  const TopoNode::Ptr next_vp = viewpoint_reachable[indices[1] - 1];
+  planner_manager_->local_data_.end_yaw_ = next_vp->yaw_;
+  const bool adopted = adoptGoalNodeEdges(next_vp);
+  cleanup_nodes();
+  if (vizEnabled())
+    planner_manager_->graph_visualizer_->vizTour(ed_->global_tour_, VizColor::RED,
+                                                 "global");
+  if (!adopted)
+    updateGoalNode();
   return SUCCEED;
 }
 
@@ -404,76 +689,202 @@ void FastExplorationManager::solveLHK(Eigen::MatrixXd &cost_mat,
   res_file.close();
 }
 
+void FastExplorationManager::markGoalFailed(const Eigen::Vector3f &goal,
+                                            double ttl_sec) {
+  const ros::Time now = ros::Time::now();
+  failed_goals_.erase(
+      std::remove_if(failed_goals_.begin(), failed_goals_.end(),
+                     [&](const FailedGoalEntry &e) {
+                       return (now - e.stamp).toSec() >= e.ttl;
+                     }),
+      failed_goals_.end());
+  for (auto &e : failed_goals_) {
+    if ((e.pos - goal).norm() < 0.8f) {
+      e.pos = goal;
+      e.stamp = now;
+      e.ttl = ttl_sec;
+      return;
+    }
+  }
+  failed_goals_.push_back(FailedGoalEntry{goal, now, ttl_sec});
+}
+
+bool FastExplorationManager::isGoalFailed(const Eigen::Vector3f &goal,
+                                          const ros::Time &now) const {
+  for (const auto &e : failed_goals_) {
+    if ((now - e.stamp).toSec() < e.ttl && (e.pos - goal).norm() < 1.2f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void detachGoalNode(const TopoNode::Ptr &goal_node) {
+  if (!goal_node)
+    return;
+  for (auto &nbr : goal_node->neighbors_) {
+    if (!nbr)
+      continue;
+    nbr->neighbors_.erase(goal_node);
+    nbr->paths_.erase(goal_node);
+    nbr->weight_.erase(goal_node);
+    nbr->unreachable_nbrs_.erase(goal_node);
+  }
+  goal_node->unreachable_nbrs_.clear();
+  goal_node->neighbors_.clear();
+  goal_node->weight_.clear();
+  goal_node->paths_.clear();
+}
+
+bool FastExplorationManager::adoptGoalNodeEdges(const TopoNode::Ptr &src_node) {
+  if (!src_node || !ed_ || !ed_->next_goal_node_)
+    return false;
+  vector<TopoNode::Ptr> valid_nbrs;
+  valid_nbrs.reserve(src_node->neighbors_.size());
+  for (const auto &nbr : src_node->neighbors_) {
+    if (nbr && !nbr->is_viewpoint_ && nbr != ed_->next_goal_node_) {
+      valid_nbrs.push_back(nbr);
+    }
+  }
+  if (valid_nbrs.empty())
+    return false;
+
+  detachGoalNode(ed_->next_goal_node_);
+  ed_->next_goal_node_->center_ = src_node->center_;
+  ed_->next_goal_node_->is_viewpoint_ = true;
+
+  for (const auto &nbr : valid_nbrs) {
+    auto p_it = src_node->paths_.find(nbr);
+    auto w_it = src_node->weight_.find(nbr);
+    if (p_it == src_node->paths_.end() || w_it == src_node->weight_.end())
+      continue;
+    const double cost = w_it->second;
+    ed_->next_goal_node_->neighbors_.insert(nbr);
+    ed_->next_goal_node_->paths_[nbr] = p_it->second;
+    ed_->next_goal_node_->weight_[nbr] = cost;
+
+    nbr->neighbors_.insert(ed_->next_goal_node_);
+    nbr->weight_[ed_->next_goal_node_] = cost;
+    auto rev_it = nbr->paths_.find(src_node);
+    if (rev_it != nbr->paths_.end()) {
+      nbr->paths_[ed_->next_goal_node_] = rev_it->second;
+    } else {
+      vector<Eigen::Vector3f> rev_path = p_it->second;
+      std::reverse(rev_path.begin(), rev_path.end());
+      nbr->paths_[ed_->next_goal_node_] = std::move(rev_path);
+    }
+  }
+  return !ed_->next_goal_node_->neighbors_.empty();
+}
+
 void FastExplorationManager::updateGoalNode() {
-  if (ed_->global_tour_.empty())
+  if (ed_->global_tour_.size() < 2)
     return;
   Eigen::Vector3f goal = ed_->global_tour_[1];
 
-  struct PairPtrHash {
-    std::size_t
-    operator()(const std::pair<TopoNode::Ptr, TopoNode::Ptr> &p) const {
-      return std::hash<TopoNode::Ptr>()(p.first) ^
-             std::hash<TopoNode::Ptr>()(p.second);
-    }
-  };
-
   Eigen::Vector3i idx;
   planner_manager_->topo_graph_->getIndex(goal, idx);
-  vector<TopoNode::Ptr> pre_nbrs;
+  const double max_d =
+      planner_manager_->topo_graph_->max_test_nbr_distance_ > 0
+          ? planner_manager_->topo_graph_->max_test_nbr_distance_ * 2.5
+          : 0.0;
+  const float max_d2 = static_cast<float>(max_d * max_d);
+  vector<std::pair<float, TopoNode::Ptr>> candidates;
+  candidates.reserve(64);
   for (int i = -1; i <= 1; i++)
     for (int j = -1; j <= 1; j++)
       for (int k = -1; k <= 1; k++) {
-        Eigen::Vector3i tmp_idx = idx;
-        tmp_idx(0) = idx(0) + i;
-        tmp_idx(1) = idx(1) + j;
-        tmp_idx(2) = idx(2) + k;
+        Eigen::Vector3i tmp_idx(idx(0) + i, idx(1) + j, idx(2) + k);
         auto region = planner_manager_->topo_graph_->getRegionNode(tmp_idx);
         if (region) {
           for (auto &topo : region->topo_nodes_) {
-            if (topo == ed_->next_goal_node_)
+            if (!topo || topo == ed_->next_goal_node_ || topo->is_viewpoint_)
               continue;
-            pre_nbrs.emplace_back(topo);
+            const float d2 = (topo->center_ - goal).squaredNorm();
+            if (max_d > 0.0 && d2 > max_d2)
+              continue;
+            candidates.emplace_back(d2, topo);
           }
         }
       }
-  std::unordered_map<std::pair<TopoNode::Ptr, TopoNode::Ptr>,
-                     vector<Eigen::Vector3f>, PairPtrHash>
-      edge2insert;
-  mutex edge2insert_mtx;
-  omp_set_num_threads(4);
+  if (candidates.size() > 12) {
+    std::partial_sort(
+        candidates.begin(), candidates.begin() + 12, candidates.end(),
+        [](const auto &a, const auto &b) { return a.first < b.first; });
+    candidates.resize(12);
+  }
+  vector<TopoNode::Ptr> pre_nbrs;
+  pre_nbrs.reserve(candidates.size());
+  for (const auto &c : candidates)
+    pre_nbrs.push_back(c.second);
+
+  vector<vector<Eigen::Vector3f>> found_paths(pre_nbrs.size());
+  vector<uint8_t> found_ok(pre_nbrs.size(), 0);
+  auto *pba = planner_manager_->topo_graph_->parallel_bubble_astar_.get();
+  auto *lmi = planner_manager_->lidar_map_interface_.get();
+
+  omp_set_num_threads(8);
   // clang-format off
-  #pragma omp parallel for
+  #pragma omp parallel for schedule(dynamic, 2)
   // clang-format on
-  for (auto &nbr : pre_nbrs) {
+  for (size_t i = 0; i < pre_nbrs.size(); ++i) {
     vector<Eigen::Vector3f> path;
-    int res = planner_manager_->topo_graph_->parallel_bubble_astar_->search(
-        goal, nbr->center_, path, 1e-3);
-    if (res == ParallelBubbleAstar::REACH_END &&
-        planner_manager_->topo_graph_->parallel_bubble_astar_
-            ->collisionCheck_shortenPath(path)) {
-      edge2insert_mtx.lock();
-      edge2insert.insert({std::make_pair(ed_->next_goal_node_, nbr), path});
-      edge2insert_mtx.unlock();
+    int res = pba->search(goal, pre_nbrs[i]->center_, path, 2e-3, false, true);
+    if (res == ParallelBubbleAstar::REACH_END && !lmi->isPathCrossDoor(path)) {
+      found_paths[i].swap(path);
+      found_ok[i] = 1;
     }
   }
+  int connected_cnt = 0;
+  for (uint8_t ok : found_ok)
+    connected_cnt += ok;
+  if (connected_cnt < 2 && !pre_nbrs.empty()) {
+    omp_set_num_threads(8);
+    // clang-format off
+    #pragma omp parallel for schedule(dynamic, 2)
+    // clang-format on
+    for (size_t i = 0; i < pre_nbrs.size(); ++i) {
+      if (found_ok[i])
+        continue;
+      vector<Eigen::Vector3f> path;
+      int res =
+          pba->search(goal, pre_nbrs[i]->center_, path, 3e-3, false, false);
+      if (res == ParallelBubbleAstar::REACH_END &&
+          pba->collisionCheck_shortenPath(path) &&
+          !lmi->isPathCrossDoor(path)) {
+        found_paths[i].swap(path);
+        found_ok[i] = 1;
+      }
+    }
+  }
+
   // 更新goal节点
   ed_->next_goal_node_->center_ = goal;
   ed_->next_goal_node_->is_viewpoint_ = true;
-  if (edge2insert.size() > 0) {
-    planner_manager_->topo_graph_->removeNode(ed_->next_goal_node_);
-    for (auto &edge : edge2insert) {
-      ed_->next_goal_node_->neighbors_.insert(edge.first.second);
-      ed_->next_goal_node_->paths_.insert({edge.first.second, edge.second});
+  bool any_ok = false;
+  for (uint8_t ok : found_ok) {
+    if (ok) {
+      any_ok = true;
+      break;
+    }
+  }
+  if (any_ok) {
+    detachGoalNode(ed_->next_goal_node_);
+    for (size_t i = 0; i < pre_nbrs.size(); ++i) {
+      if (!found_ok[i])
+        continue;
+      auto &nbr = pre_nbrs[i];
+      const auto &path = found_paths[i];
+      ed_->next_goal_node_->neighbors_.insert(nbr);
+      ed_->next_goal_node_->paths_.insert({nbr, path});
       double cost;
-      planner_manager_->topo_graph_->parallel_bubble_astar_->calculatePathCost(
-          edge.second, cost);
-      ed_->next_goal_node_->weight_[edge.first.second] = cost;
-      auto nbr = edge.first.second;
+      pba->calculatePathCost(path, cost);
+      ed_->next_goal_node_->weight_[nbr] = cost;
       nbr->neighbors_.insert(ed_->next_goal_node_);
       nbr->weight_[ed_->next_goal_node_] = cost;
-      vector<Eigen::Vector3f> path = edge.second;
-      std::reverse(path.begin(), path.end());
-      nbr->paths_[ed_->next_goal_node_] = path;
+      vector<Eigen::Vector3f> rev_path = path;
+      std::reverse(rev_path.begin(), rev_path.end());
+      nbr->paths_[ed_->next_goal_node_] = std::move(rev_path);
     }
   }
 }

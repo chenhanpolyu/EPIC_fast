@@ -672,10 +672,10 @@ void renderSensedPoints(const ros::TimerEvent &event) {
   point_in_sensor.height = 1;
   point_in_sensor.is_dense = true;
 
-  // pcl::toROSMsg(point_in_sensor, sensor_map_pcd);
-  // sensor_map_pcd.header.frame_id = sensor_frame_id_;
-  // sensor_map_pcd.header.stamp = time_stamp_;
-  // pub_intercloud.publish(sensor_map_pcd);
+  pcl::toROSMsg(point_in_sensor, sensor_map_pcd);
+  sensor_map_pcd.header.frame_id = sensor_frame_id_;
+  sensor_map_pcd.header.stamp = time_stamp_;
+  pub_intercloud.publish(sensor_map_pcd);
   geometry_msgs::PoseStamped lidar_pose;
   lidar_pose.pose.position.x = pos.x();
   lidar_pose.pose.position.y = pos.y();

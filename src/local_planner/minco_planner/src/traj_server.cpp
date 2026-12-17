@@ -1,3 +1,4 @@
+#include <chrono>
 #include <gcopter/trajectory.hpp>
 #include <misc/visualizer.hpp>
 #include <nav_msgs/Odometry.h>
@@ -19,14 +20,21 @@ Eigen::Vector3d real_pos_;
 double slowly_flip_yaw_target_, slowly_turn_to_center_target_;
 
 bool receive_traj_ = false;
+bool mission_finished_ = false;
 double traj_duration_, t_stop, yaw_traj_duration_, yaw_t_stop;
 ros::Time start_time_;
+std::chrono::steady_clock::time_point start_steady_;
 ros::Time emergency_stop_time;
 int traj_id_;
 ros::Time heartbeat_time_(0);
+std::chrono::steady_clock::time_point heartbeat_steady_;
+bool has_heartbeat_ = false;
 Eigen::Vector3d last_pos_;
 
 double last_yaw_, last_yawdot_;
+// 偏航角规划已注释，traj_server 在收不到 yaw 轨迹时改为让机头跟随轨迹
+// 前进方向，这里限制机头转向的最大角速度 (rad/s)。
+double max_yaw_rate_ = 2.8;
 
 std::pair<double, double> get_yaw(double current_yaw, double t_cur) {
   std::pair<double, double> yaw_yawdot(0, 0);
@@ -49,7 +57,12 @@ std::pair<double, double> get_yaw(double current_yaw, double t_cur) {
 }
 
 void heartbeatCallback(std_msgs::EmptyPtr msg) {
-  double fsm_time_cost = (ros::Time::now() - heartbeat_time_).toSec();
+  auto now_steady = std::chrono::steady_clock::now();
+  double fsm_time_cost = has_heartbeat_
+                             ? std::chrono::duration<double>(now_steady - heartbeat_steady_).count()
+                             : 0.0;
+  heartbeat_steady_ = now_steady;
+  has_heartbeat_ = true;
   heartbeat_time_ = ros::Time::now();
   static int count;
   static int last_count;
@@ -128,6 +141,7 @@ void polyTrajCallback(traj_utils::PolyTrajPtr msg) {
   traj_.reset(new Trajectory<7>(dura, cMats));
 
   start_time_ = msg->start_time;
+  start_steady_ = std::chrono::steady_clock::now();
   traj_duration_ = traj_->getTotalDuration();
   t_stop = traj_duration_;
   traj_id_ = msg->traj_id;
@@ -194,31 +208,35 @@ void publish_cmd(Vector3d p, Vector3d v, Vector3d a, Vector3d j, double y, doubl
 
 void cmdCallback(const ros::TimerEvent &e) {
   /* no publishing before receive traj_ and have heartbeat */
-  if (heartbeat_time_.toSec() <= 1e-5) {
+  if (!has_heartbeat_) {
     // ROS_ERROR_ONCE("[traj_server] No heartbeat from the planner received");
     return;
   }
   if (!receive_traj_)
     return;
 
-  ros::Time time_now = ros::Time::now();
+  auto steady_now = std::chrono::steady_clock::now();
   static bool printed;
-  if ((time_now - heartbeat_time_).toSec() > 0.5) {
-    if (!printed) {
-      ROS_ERROR("[traj_server] Lost heartbeat from the planner, is it dead?");
-      printed = true;
+  if (!mission_finished_) {
+    if (std::chrono::duration<double>(steady_now - heartbeat_steady_).count() > 0.5) {
+      if (!printed) {
+        ROS_ERROR("[traj_server] Lost heartbeat from the planner, is it dead?");
+        printed = true;
+      }
+    } else {
+      printed = false;
     }
-  } else {
-    printed = false;
   }
 
-  double t_cur = (time_now - start_time_).toSec();
+  double t_cur = std::chrono::duration<double>(steady_now - start_steady_).count();
+  if (t_cur < 0.0)
+    t_cur = 0.0;
 
   Eigen::Vector3d pos(Eigen::Vector3d::Zero()), vel(Eigen::Vector3d::Zero()),
   acc(Eigen::Vector3d::Zero()), jer(Eigen::Vector3d::Zero());
   std::pair<double, double> yaw_yawdot(0, 0);
 
-  static ros::Time time_last = ros::Time::now();
+  static auto steady_last = std::chrono::steady_clock::now();
 
   // double traj_dur = traj_duration_;
 
@@ -226,7 +244,7 @@ void cmdCallback(const ros::TimerEvent &e) {
   //   traj_dur = yaw_traj_duration_;
 
   // if (t_cur < traj_dur && t_cur >= 0.0) {
-  if (t_cur < traj_duration_) {
+  if (t_cur >= 0.0 && t_cur < traj_duration_) {
     pos = traj_->getPos(t_cur);
     vel = traj_->getVel(t_cur);
     acc = traj_->getAcc(t_cur);
@@ -239,13 +257,36 @@ void cmdCallback(const ros::TimerEvent &e) {
     jer = Eigen::Vector3d::Zero();
   }
 
-  if (t_cur < yaw_traj_duration_) {
+  if (yaw_traj_ != nullptr && t_cur < yaw_traj_duration_) {
     yaw_yawdot = get_yaw(last_yaw_, t_cur);
   } else {
-    yaw_yawdot = std::make_pair(last_yaw_, 0.0);
+    // ===== 无偏航角轨迹（yaw 规划已注释）：机头跟随轨迹前进方向 =====
+    // 由位置轨迹的速度方向得到期望 yaw，并按照 max_yaw_rate_ 做角速度限幅，
+    // 水平速度太小时保持当前机头朝向。
+    double yaw_des = last_yaw_;
+    if (vel.head(2).norm() > 0.1) {
+      yaw_des = std::atan2(vel.y(), vel.x());
+    }
+    double dt = std::chrono::duration<double>(steady_now - steady_last).count();
+    if (dt < 1e-4)
+      dt = 1e-4;
+    else if (dt > 0.05)
+      dt = 0.05;
+    double d_yaw = yaw_des - last_yaw_;
+    while (d_yaw > M_PI)
+      d_yaw -= 2 * M_PI;
+    while (d_yaw < -M_PI)
+      d_yaw += 2 * M_PI;
+    double max_delta = max_yaw_rate_ * dt;
+    if (d_yaw > max_delta)
+      d_yaw = max_delta;
+    if (d_yaw < -max_delta)
+      d_yaw = -max_delta;
+    yaw_yawdot = std::make_pair(last_yaw_ + d_yaw, d_yaw / dt);
+    // ===============================================================
   }
 
-  time_last = time_now;
+  steady_last = steady_now;
   last_yaw_ = yaw_yawdot.first;
   last_pos_ = pos;
 
@@ -325,13 +366,28 @@ void visCallback(const ros::TimerEvent &e) {
 
 void replanCallback(const std_msgs::Empty &msg) {
   const double time_out = 0.1;
-  ros::Time time_now = ros::Time::now();
-  double tmp = (time_now - start_time_).toSec() + replan_time_ + time_out;
+  double elapsed = std::max(
+      0.0, std::chrono::duration<double>(std::chrono::steady_clock::now() - start_steady_).count());
+  double tmp = elapsed + replan_time_ + time_out;
   traj_duration_ = std::min(traj_duration_, tmp);
   // yaw_traj_duration_ = std::min(yaw_traj_duration_, tmp);
   // std::cout << "\033[32m [TrajServer] Replan , stop after "
   //           << traj_duration_ - (time_now - start_time_).toSec() << "s \033[0m"
   //           << std::endl;
+}
+
+void finishCallback(const std_msgs::Empty &msg) {
+  mission_finished_ = true;
+  if (receive_traj_) {
+    double elapsed = std::max(
+        0.0,
+        std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                      start_steady_)
+            .count());
+    traj_duration_ = std::min(traj_duration_, elapsed);
+  }
+  ROS_INFO("[traj_server] Exploration task finished, holding hover at (%.2f, %.2f, %.2f).",
+           last_pos_.x(), last_pos_.y(), last_pos_.z());
 }
 
 void newCallback(std_msgs::Empty msg) {
@@ -355,9 +411,12 @@ int main(int argc, char **argv) {
   ros::Subscriber heartbeat_sub = nh.subscribe("/planning/heartbeat", 10, heartbeatCallback);
   ros::Subscriber odom_sub = nh.subscribe(odom_topic, 50, odomCallbck);
   ros::Subscriber replan_sub = nh.subscribe("/planning/replan", 10, replanCallback);
+  ros::Subscriber finish_sub = nh.subscribe("/planning/finish", 10, finishCallback);
   ros::Subscriber new_sub = nh.subscribe("planning/new", 10, newCallback);
 
   nh.param("/fsm/replan_time", replan_time_, 0.1);
+  // 机头跟随轨迹方向时的最大偏航角速度 (rad/s)
+  nh.param("max_yaw_rate", max_yaw_rate_, 2.8);
   ros::Timer vis_timer = nh.createTimer(ros::Duration(0.25), visCallback);
   pos_cmd_pub = nh.advertise<quadrotor_msgs::PositionCommand>("/position_cmd", 50);
   cmd_vis_pub = nh.advertise<visualization_msgs::Marker>("/planning/position_cmd_vis", 10);

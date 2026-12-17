@@ -56,6 +56,27 @@ box_num: 1
 box_0/down: [-48.1, -206, -7.1]
 box_0/up: [176, 124, 34.1]
 dead_area_num: 0
+# 探索结束 / 任务超时后的返航点 (按需修改)
+home: [5.0, 0.0, 1.5]
+# 任务最长时长(s)，超过后返航
+task_max_duration: 600.0
+# 预设探索起始点: 设置后启动即自动飞过去并开始探索(不设则等 RViz 的 2D Nav Goal)
+exploration_start: [5.0, 0.0, 1.5]
+exploration_start_reach_dis: 1.0
+# ===== 性能参数 (详见 config/tunnel.yaml 的逐项注释) =====
+# 更新拓扑连接时的候选邻居距离门限(m), <=0 表示不限制
+bubble_topo/max_test_nbr_distance: 1.2
+# getRegionsToUpdate 对输入激光点云的抽稀步长(每 N 点取 1)
+bubble_topo/region_update_point_stride: 4
+# updateRemainedConnections 分片数: >1 时每轮只校验 1/N 节点(轮转), N=1 即原行为。
+# 实测 N=4 时该项中位 0.9ms(N=1 是百毫秒级), 但同一次运行出现
+# PLAN_TRAJ->PLAN_TRAJ 1611 次、只发出 33 条轨迹(基线 272 条), 怀疑分片使
+# 拓扑边更新滞后 -> 规划反复失败。**先保持 1**, 要用请单独做 A/B 并验证探索质量。
+bubble_topo/remained_conn_shard_num: 1
+bubble_topo/incremental_conn_update: true
+# 每个前沿簇最多测多少个候选视点(<=0 不限制, 即原行为)。
+# 实测取 4: remove unreachable 由 9.3/21.6ms 降到 4.0/11.2ms(-57%), 未见副作用。
+ViewpointManager/max_vp_cluster_test: 4
 # trajectory param
 max_traj_len: 10.0
 DilateRadiusSoft: 0.6 # corrido
@@ -82,3 +103,19 @@ RelCostTol: 1.1e-6
 yaw_max_vel: 4.0 # 角速度限制, 要大
 yaw_rho_vis: 10000.0
 yaw_time_fwd: 2.5
+
+# ===== 虚拟门 & 探索起始点 (狭窄隧道/地下巷道适配) =====
+# 虚拟门是圆形平面(圆盘), 由圆心 center、半径 radius、法向量 normal 定义。
+# 探索阶段无人机不会规划穿过任何虚拟门的全局路径, 可用来封闭巷道入口, 防止无人机飞出。
+# virtual_door_num: 1
+# door_0/center: [0.0, 0.0, 1.0]
+# door_0/radius: 1.5
+# door_0/normal: [1.0, 0.0, 0.0]
+# 判定穿越时在半径上额外增加的安全裕度(可选, 默认0)
+# virtual_door_margin: 0.0
+
+# 预设探索起始点: 无人机先自主飞行到该点, 再开始自主探索。
+# 飞往起始点的这段允许穿过虚拟门(例如从巷道外飞入)。不设置则退化为手动触发探索。
+# exploration_start: [-12.0, 0.0, 1.0]
+# 到达起始点的判定距离(可选, 默认1.0)
+# exploration_start_reach_dis: 1.0

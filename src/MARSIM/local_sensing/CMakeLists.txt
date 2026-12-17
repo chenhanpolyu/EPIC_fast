@@ -15,7 +15,10 @@ add_definitions(-DROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/\")
   # find_package(Pangolin 0.4 REQUIRED)
   find_package(GLEW REQUIRED)
   find_package(OpenGL REQUIRED)
-  find_package(glfw3 REQUIRED)
+  # glfw3 is only used by the GPU render node (opengl_render_node).
+  # On machines without libglfw3-dev we still want to build the CPU node
+  # (pcl_render_node, selected with use_gpu:=false in the launch files).
+  find_package(glfw3 QUIET)
   find_package(catkin REQUIRED COMPONENTS
       roscpp roslib cmake_modules pcl_ros sensor_msgs geometry_msgs nav_msgs quadrotor_msgs cv_bridge)
 
@@ -70,13 +73,20 @@ add_definitions(-DROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/\")
     ${OpenCV_LIBS}
   )
 
+ if(glfw3_FOUND)
   add_executable(
     opengl_render_node
     src/opengl_render_node.cpp
     include/ikd-Tree/ikd_Tree.cpp
     include/FOV_Checker/FOV_Checker.cpp
   )
- set(glfw3_LIBS /usr/lib/x86_64-linux-gnu/libglfw.so)
+ # Prefer the imported target provided by find_package(glfw3); fall back to the
+ # Debian/Ubuntu default path for older setups.
+ if(TARGET glfw)
+   set(glfw3_LIBS glfw)
+ else()
+   set(glfw3_LIBS /usr/lib/x86_64-linux-gnu/libglfw.so)
+ endif()
   target_link_libraries( opengl_render_node
     # include
     ${catkin_LIBRARIES}
@@ -90,3 +100,6 @@ add_definitions(-DROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/\")
     ${glfw3_LIBS}
     ${LIBS}
   )
+ else()
+   message(WARNING "glfw3 not found: skipping opengl_render_node. Use use_gpu:=false in the launch file to run the CPU render node.")
+ endif()

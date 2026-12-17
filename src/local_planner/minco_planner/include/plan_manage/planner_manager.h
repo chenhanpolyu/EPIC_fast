@@ -8,6 +8,7 @@
 #include <traj_utils/PolyTraj.h>
 #include <lidar_map/lidar_map.h>
 #include <random>
+#include <cmath>
 #include "gcopter/firi.hpp"
 #include "gcopter/flatness.hpp"
 #include "gcopter/gcopter.hpp"
@@ -22,6 +23,7 @@
 #include <pointcloud_topo/graph_visualizer.hpp>
 #include <pointcloud_topo/parallel_bubble_astar.h>
 #include <tf/tf.h>
+
 
 namespace fast_planner {
 // Fast Planner Manager
@@ -88,7 +90,7 @@ public:
   ~FastPlannerManager();
   void printTimeCost(double time_threhold, double time_cost, string printInfo);
 
-  bool planExploreTraj(const vector<Eigen::Vector3f> &path, bool is_static);
+  bool planExploreTraj(const vector<Eigen::Vector3f> &path, const Eigen::Vector3f& endVel, bool& is_static);
   bool flyToSafeRegion(bool is_static);
   void polyTraj2ROSMsg(traj_utils::PolyTraj &poly_msg, const ros::Time &start_time);
   void polyYawTraj2ROSMsg(traj_utils::PolyTraj &poly_msg, const ros::Time &start_time);
@@ -131,12 +133,17 @@ public:
   TopoGraph::Ptr topo_graph_;
   GraphVisualizer::Ptr graph_visualizer_;
   FastSearcher::Ptr fast_searcher_;
+  tf::Transform world_to_base;
+  tf::Transform body_to_lidar;
+  tf::Vector3 world_to_base_trans;
   bool use_mid360;
   double max_ray_length;
   double fov_up, fov_down;
   double lidar_pitch;
 
 private:
+  double time_cost_ = 0.0;
+  int count_n_ = 0;
   /* main planning algorithms & modules */
   shared_ptr<SDFMap> sdf_map_;
 

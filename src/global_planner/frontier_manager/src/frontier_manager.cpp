@@ -58,6 +58,11 @@ void FrontierManager::init(ros::NodeHandle &nh, LIOInterface::Ptr &lio_interface
   nh.getParam("ViewpointManager/global_recluster_size",
               vpp_.global_recluster_size_);
   nh.getParam("ViewpointManager/local_tsp_size", vpp_.local_tsp_size_);
+  nh.param("ViewpointManager/min_clearance", vpp_.min_clearance_, 0.9f);
+  nh.param("ViewpointManager/max_vp_cluster_test", vpp_.max_vp_cluster_test_, 0);
+  ROS_INFO("[ViewpointManager] min_clearance = %.2f m "
+           "(候选视点要求的最小净空, 窄巷道需要调小)",
+           vpp_.min_clearance_);
 
   nh.getParam("lidar_perception/fov_viewpoint_up", vpp_.fov_up_);
   nh.getParam("lidar_perception/lidar_pitch", vpp_.lidar_pitch_);
@@ -302,7 +307,8 @@ void FrontierManager::update_lidar_pt_gap(const vector<float> &depth) {
                 ? score
                 : min(frtd_.direction_score_[i * 200 + j], score);
         if (frtd_.direction_score_[i * 200 + j] <
-            frtp_.good_observation_direction_score_) {
+                frtp_.good_observation_direction_score_ ||
+            fabs(dis1 - dis2) > 1.5f) {
           frtd_.is_gap_[i * 200 + j] = true;
           break;
           // if (fabs(dis1 - dis2) > 0.5) {
@@ -402,7 +408,7 @@ void FrontierManager::cluster_frts(const PointVector &frt_new,
     std::vector<int> indices;
     std::vector<float> squared_distances;
     if (kdtree.radiusSearch(idx, frtp_.cluster_min_radius_, indices,
-                            squared_distances) < 3)
+                            squared_distances) < 2)
       return 0;
     Eigen::Vector3f norm = frts_norm[norm_idx];
     for (int nbr_idx : indices) {
@@ -568,14 +574,14 @@ void FrontierManager::computeNormalCell(const PointVector &local_pts,
 }
 
 void FrontierManager::update_lidar_fov_edge(const vector<float> &depth) {
-  auto viz_img = [&](cv::Mat img, string name) {
-    cv::Mat image_8u, upsampled;
-    cv::normalize(img, image_8u, 0, 255, cv::NORM_MINMAX);
-    image_8u.convertTo(image_8u, CV_8UC1);
-    cv::resize(image_8u, upsampled, cv::Size(400, 800));
-    cv::imshow(name, upsampled);
-    cv::waitKey(1);
-  };
+  // auto viz_img = [&](cv::Mat img, string name) {
+  //   cv::Mat image_8u, upsampled;
+  //   cv::normalize(img, image_8u, 0, 255, cv::NORM_MINMAX);
+  //   image_8u.convertTo(image_8u, CV_8UC1);
+  //   cv::resize(image_8u, upsampled, cv::Size(400, 800));
+  //   cv::imshow(name, upsampled);
+  //   cv::waitKey(1);
+  // };
   frtd_.is_fov_edge_ = vector<bool>(20000, false);
 
   for (int j = 0; j < 200; j++) {
@@ -596,12 +602,12 @@ void FrontierManager::update_lidar_fov_edge(const vector<float> &depth) {
       }
     }
   }
-  cv::Mat img_origin(100, 200, CV_8UC1);
-  for (int j = 0; j < 200; j++) {
-    for (int i = 0; i < 100; i++) {
-      img_origin.at<uchar>(i, j) = frtd_.is_fov_edge_[i * 200 + j];
-    }
-  }
+  // cv::Mat img_origin(100, 200, CV_8UC1);
+  // for (int j = 0; j < 200; j++) {
+  //   for (int i = 0; i < 100; i++) {
+  //     img_origin.at<uchar>(i, j) = frtd_.is_fov_edge_[i * 200 + j];
+  //   }
+  // }
   // viz_img(img_origin, "is_fov_edge");
 }
 
@@ -928,11 +934,27 @@ void FrontierManager::compute_cluster_info(
   cluster->is_dormant_ = false;
   // cluster->is_reachable_ = false;
   cluster->is_reachable_ = true;
-  if ((cluster->box_max_ - cluster->box_min_).maxCoeff() <
-      frtp_.cluster_min_size_)
+  const float bbox_max_dim = (cluster->box_max_ - cluster->box_min_).maxCoeff();
+  if (bbox_max_dim < frtp_.cluster_min_size_) {
+    if (debugLogEnabled())
+      ROS_WARN_THROTTLE(
+          2.0,
+          "[FRT] cluster %d 尺寸过小 -> 标记 dormant(视为已观测): 包围盒最大边长 "
+          "%.2f m < cluster_min_size(%.2f m), cells=%zu. "
+          "窄巷道需要把 FrontierManager/cluster_min_size 调小",
+          cluster->id_, bbox_max_dim, frtp_.cluster_min_size_,
+          cluster->cells_.size());
     cluster->is_dormant_ = true;
-  if (cluster->cells_.size() < frtp_.cluster_min_size_)
+  }
+  if (cluster->cells_.size() < frtp_.cluster_min_size_) {
+    if (debugLogEnabled())
+      ROS_WARN_THROTTLE(
+          2.0,
+          "[FRT] cluster %d cell 数过少 -> 标记 dormant: cells=%zu < "
+          "cluster_min_size(%.2f)",
+          cluster->id_, cluster->cells_.size(), frtp_.cluster_min_size_);
     cluster->is_dormant_ = true;
+  }
   cluster->is_new_cluster_ = true;
 }
 
@@ -1024,8 +1046,7 @@ void FrontierManager::selectBestViewpoint(ClusterInfo::Ptr &cluster) {
   vector<float> yaw(vps.size(), 0);
   vector<PointVector> occ_free_frts; // raycast成功，但没有考虑视角
   occ_free_frts.resize(vps.size(), PointVector());
-  RayCaster ray_caster;
-  ray_caster.setParams(double(frtp_.cell_size_), frtp_.map_min_.cast<double>());
+  int rej_stale = 0, rej_dis = 0, rej_dir_dis = 0, rej_angle = 0, rej_box = 0, rej_occ = 0, ok_visib = 0;
   for (int i = 0; i < vps.size(); i++) {
     Eigen::Vector3f vp = vps[i].getVector3fMap();
     for (int j = 0; j < cluster->cells_.size(); j++) {
@@ -1033,40 +1054,56 @@ void FrontierManager::selectBestViewpoint(ClusterInfo::Ptr &cluster) {
       Eigen::Vector3f dir = (frt - vp).cast<float>();
       float distance = dir.norm();
       dir.normalize();
-      if (distance > frtp_.good_observation_trust_length_)
+      if (distance > frtp_.good_observation_trust_length_) {
+        rej_dis++;
         continue;
+      }
       CELL_STATE state = get_state(cluster->cells_[j]);
-      if (state == FRONTIER_DIR &&
-          distance > frtp_.good_observation_force_trust_length_)
+      if (state != FRONTIER_DIS && state != FRONTIER_DIR) {
+        rej_stale++;
         continue;
+      }
+      if (state == FRONTIER_DIR &&
+          distance > frtp_.good_observation_force_trust_length_) {
+        rej_dir_dis++;
+        continue;
+      }
       Eigen::Vector3f norm = cluster->norms_[j];
-      float sin_theta = dir.dot(norm);
+      float sin_theta = std::max(-1.0f, std::min(1.0f, dir.dot(norm)));
       float cos_thera = sqrt(1 - sin_theta * sin_theta);
       float delta = M_PI / 100.0;
       float score = sin_theta / (sin_theta + delta * cos_thera);
-      if (score < frtp_.good_observation_direction_score_)
+      if (score < frtp_.good_observation_direction_score_) {
+        rej_angle++;
         continue;
-      ray_caster.input(frt.cast<double>(), vp.cast<double>());
+      }
       bool visib = true;
-      Eigen::Vector3i idx;
-      while (ray_caster.nextId(idx)) {
-        // 必须在box里
-        CELL_STATE state = get_state(idx);
-        PointType pt;
-        idx2pos(idx, pt);
-        if (!lidar_map_interface_->IsInBox(pt) || state == DENSE ||
-            state == SPARSE) {
+      if (lidar_map_interface_->isSegmentCrossDoor(vp, frt)) {
+        rej_occ++;
+        continue;
+      }
+      float max_t = distance - 0.25f;
+      for (float t = 0.20f; t < max_t; t += 0.10f) {
+        Eigen::Vector3f p = vp + dir * t;
+        if (!lidar_map_interface_->IsInBox(p)) {
+          rej_box++;
+          visib = false;
+          break;
+        }
+        if (lidar_map_interface_->getDisToOcc(p) < 0.18f) {
+          rej_occ++;
           visib = false;
           break;
         }
       }
       if (visib) {
+        ok_visib++;
         occ_free_frts[i].push_back(cluster->cells_[j]);
       }
     }
   }
   for (int i = 0; i < vps.size(); i++) {
-    if (occ_free_frts[i].size() < 3) {
+    if (occ_free_frts[i].empty()) {
       continue;
     }
     Eigen::Vector3f vp = vps[i].getVector3fMap();
@@ -1105,6 +1142,14 @@ void FrontierManager::selectBestViewpoint(ClusterInfo::Ptr &cluster) {
   int best_vp_idx = std::distance(score.begin(),
                                   std::max_element(score.begin(), score.end()));
   if (score[best_vp_idx] == 0) {
+    if (debugLogEnabled())
+      ROS_WARN_THROTTLE(
+          2.0,
+          "[selectBestViewpoint] cluster %d center=(%.2f,%.2f,%.2f) cells=%zu vps=%zu score=0 "
+          "(rej: stale=%d dis=%d dir_dis=%d angle=%d box=%d occ=%d | visib=%d)",
+          cluster->id_, cluster->center_.x(), cluster->center_.y(), cluster->center_.z(),
+          cluster->cells_.size(), vps.size(),
+          rej_stale, rej_dis, rej_dir_dis, rej_angle, rej_box, rej_occ, ok_visib);
     cluster->is_reachable_ = false;
     cluster->vp_clusters_.clear();
   } else {
@@ -1113,6 +1158,14 @@ void FrontierManager::selectBestViewpoint(ClusterInfo::Ptr &cluster) {
     cluster->best_vp_ = vps[best_vp_idx].getVector3fMap();
     if (((cluster->best_vp_ - graph_->odom_node_->center_).norm() < 1e-2) &&
         (fabs(cluster->best_vp_yaw_ - graph_->odom_node_->yaw_) < 1e-2)) {
+      if (debugLogEnabled())
+        ROS_WARN_THROTTLE(
+            2.0,
+            "[selectBestViewpoint] cluster %d: best_vp 与飞机当前位置重合 "
+            "(距离 %.4f m, yaw 差 %.4f rad) -> 标记 dormant(已观测)",
+            cluster->id_,
+            (cluster->best_vp_ - graph_->odom_node_->center_).norm(),
+            fabs(cluster->best_vp_yaw_ - graph_->odom_node_->yaw_));
       cluster->is_reachable_ = false;
       cluster->is_dormant_ = true;
       cluster->vp_clusters_.clear();
@@ -1133,19 +1186,37 @@ void FrontierManager::initClusterViewpoints(ClusterInfo::Ptr &cluster) {
   cluster->vp_clusters_.clear();
   PointVector vps_init;
   vps_init.reserve(origin_viewpoints_.size());
+  vector<float> radius_vec;
+  radius_vec.reserve(origin_viewpoints_.size());
+  int n_rej_clearance = 0, n_rej_box = 0, n_rej_region = 0;
   for (auto &ovp : origin_viewpoints_) {
     Eigen::Vector3f vp = ovp + cluster->center_;
-    if (lidar_map_interface_->getDisToOcc(vp) < 0.9)
+    if (!isInBox(vp)) {
+      n_rej_box++;
       continue;
-    if (!isInBox(vp))
-      continue;
+    }
     Eigen::Vector3i idx;
     graph_->getIndex(vp, idx);
-    if (graph_->getRegionNode(idx) == nullptr)
+    if (graph_->getRegionNode(idx) == nullptr) {
+      n_rej_region++;
       continue;
+    }
+    double dis = lidar_map_interface_->getDisToOcc(vp);
+    if (dis < vpp_.min_clearance_) {
+      n_rej_clearance++;
+      continue;
+    }
     vps_init.emplace_back(vp.x(), vp.y(), vp.z());
+    radius_vec.push_back(static_cast<float>(dis));
   }
   if (vps_init.empty()) {
+    if (debugLogEnabled())
+      ROS_WARN_THROTTLE(
+          2.0,
+          "[FRT] cluster %d: 候选视点全被过滤 (共 %zu 个): 净空<%.2fm 去掉 %d 个, "
+          "超出 box 去掉 %d 个, 无 region %d 个 -> cluster 标记为不可达",
+          cluster->id_, origin_viewpoints_.size(), vpp_.min_clearance_,
+          n_rej_clearance, n_rej_box, n_rej_region);
     cluster->is_reachable_ = false;
     return;
   }
@@ -1153,11 +1224,6 @@ void FrontierManager::initClusterViewpoints(ClusterInfo::Ptr &cluster) {
   vp_cloud->points = vps_init;
   pcl::KdTreeFLANN<PointType> kdtree;
   kdtree.setInputCloud(vp_cloud);
-  vector<float> radius_vec;
-  radius_vec.resize(vps_init.size(), 0.0);
-  for (int i = 0; i < vps_init.size(); i++) {
-    radius_vec[i] = lidar_map_interface_->getDisToOcc(vps_init[i]);
-  }
   // DB-SCAN 基于连通性将初始viewpoint聚成几类
   std::vector<int> labels;
   labels.resize(vps_init.size(), -1); // 初始化标签，-1 表示未访问
@@ -1246,45 +1312,82 @@ void FrontierManager::removeUnreachableViewpoints(
   vector<int> nodeidx2vpclusteridx;
   vector<TopoNode::Ptr> nodes2insert;
   for (int i = 0; i < clusters.size(); i++) {
-    for (int j = 0; j < clusters[i]->vp_clusters_.size(); j++) {
+    // 性能: 每个簇最多只保留/测试前 N 个视点簇。可达性检查要对每个视点做一次
+    // 拓扑图搜索 + 射线插入, 视点一多就是全局规划的耗时大头。
+    int n_test = clusters[i]->vp_clusters_.size();
+    if (vpp_.max_vp_cluster_test_ > 0 && n_test > vpp_.max_vp_cluster_test_) {
+      clusters[i]->vp_clusters_.resize(vpp_.max_vp_cluster_test_);
+      n_test = vpp_.max_vp_cluster_test_;
+    }
+    for (int j = 0; j < n_test; j++) {
       nodeidx2clusteridx.push_back(i);
       nodeidx2vpclusteridx.push_back(j);
       TopoNode::Ptr vp_node = make_shared<TopoNode>();
+      vp_node->is_viewpoint_ = true;
       vp_node->center_ = clusters[i]->vp_clusters_[j].center_;
       nodes2insert.push_back(vp_node);
     }
   }
+
+  std::unordered_map<TopoNode::Ptr, float> reachable_dist;
+  graph_->computeReachableDistances(graph_->odom_node_, reachable_dist, 0.015);
 
   ros::Time t1 = ros::Time::now();
   graph_->insertNodes(nodes2insert, true); // only_raycast=true 可以显著加速
   ros::Time t2 = ros::Time::now();
   vector<bool> vp_cluster_kept;
   vp_cluster_kept.resize(nodes2insert.size(), true);
-  // 可以并行
+  int n_no_nbr = 0, n_search_fail = 0, n_kept = 0;
+  const bool check_door = lidar_map_interface_->enable_virtual_door_check_ &&
+                          !lidar_map_interface_->lp_->virtual_doors_.empty();
   for (int i = 0; i < nodes2insert.size(); i++) {
-    if (nodes2insert[i]->neighbors_.empty()) {
+    auto &vp_node = nodes2insert[i];
+    if (vp_node->neighbors_.empty()) {
       vp_cluster_kept[i] = false;
+      n_no_nbr++;
       continue;
     }
-    vector<TopoNode::Ptr> topo_path;
-    auto closest_node = graph_->odom_node_;
-    float closest_dis =
-        (closest_node->center_ - nodes2insert[i]->center_).squaredNorm();
-    for (auto &hodom : graph_->history_odom_nodes_) {
-      if ((hodom->center_ - nodes2insert[i]->center_).squaredNorm() <
-          closest_dis) {
-        closest_dis = (hodom->center_ - nodes2insert[i]->center_).squaredNorm();
-        closest_node = hodom;
+    float best_dist = std::numeric_limits<float>::infinity();
+    bool reachable = false;
+    for (auto &nbr : vp_node->neighbors_) {
+      auto it = reachable_dist.find(nbr);
+      if (it == reachable_dist.end())
+        continue;
+      auto path_it = nbr->paths_.find(vp_node);
+      if (check_door) {
+        if (lidar_map_interface_->isSegmentCrossDoor(nbr->center_,
+                                                     vp_node->center_))
+          continue;
+        if (path_it != nbr->paths_.end() &&
+            lidar_map_interface_->isPathCrossDoor(path_it->second))
+          continue;
+      }
+      if (lidar_map_interface_->isSegmentSteepDescent(nbr->center_,
+                                                      vp_node->center_, 0.30f))
+        continue;
+      if (path_it != nbr->paths_.end() &&
+          lidar_map_interface_->isPathSteepDescent(path_it->second, 0.30f))
+        continue;
+      float cand = it->second + nbr->weight_[vp_node];
+      if (cand < best_dist) {
+        best_dist = cand;
+        reachable = true;
       }
     }
-    if (!graph_->graphSearch(closest_node, nodes2insert[i], topo_path, 3e-4)) {
+    if (!reachable) {
       vp_cluster_kept[i] = false;
+      n_search_fail++;
     } else {
+      n_kept++;
       clusters[nodeidx2clusteridx[i]]
           ->vp_clusters_[nodeidx2vpclusteridx[i]]
-          .distance_ = graph_->getPathLength(topo_path);
+          .distance_ = best_dist;
     }
   }
+  if (debugLogEnabled())
+    ROS_INFO_THROTTLE(2.0,
+                      "[removeUnreachable] clusters=%zu vp_nodes=%zu no_nbr=%d search_fail=%d kept=%d",
+                      clusters.size(), nodes2insert.size(), n_no_nbr, n_search_fail, n_kept);
   graph_->removeNodes(nodes2insert);
   vector<unordered_set<int>> kept_vp_cluster;
   kept_vp_cluster.resize(clusters.size(), unordered_set<int>());

@@ -1,0 +1,38 @@
+# ROS / catkin build artifacts
+build/
+devel/
+install/
+logs/
+.catkin_workspace
+**/build/
+**/cmake-build-*/
+
+# Local helper scripts, notes, and docs outside src/
+tools/
+docs/
+RUN_GUIDE.md
+*.docx
+
+# IDE, Python, editor, and OS temp files
+.vscode/
+src/.vscode/
+**/__pycache__/
+*.pyc
+*~
+*.bak
+*.swp
+*.log
+.DS_Store
+
+# Large map point clouds (place locally in src/MARSIM/map_generator/resource/)
+src/MARSIM/map_generator/resource/*.pcd
+
+# Runtime-generated LKH TSP solver files (contain absolute paths)
+src/global_planner/utils/lkh_tsp_solver/resource/single.par
+src/global_planner/utils/lkh_tsp_solver/resource/single.tsp
+src/global_planner/utils/lkh_tsp_solver/resource/single.txt
+
+# Legacy prebuilt rosbuild binaries & unused standalone test sources
+src/MARSIM/Utils/odom_visualization/bin/
+src/MARSIM/Utils/pose_utils/lib/
+src/global_planner/pointcloud_topo/test/

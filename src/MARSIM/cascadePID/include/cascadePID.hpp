@@ -42,7 +42,7 @@ private:
     double z_intergral_val = 0;
     double z_intergral_limit = 2;
     double RPM_change_limit = 1000;
-    double Torque_limit = 20;
+    double Torque_limit = 20.0;
     double Torque_limit_yaw = 0.1;
     std::ofstream myfile;
     std::string pkg_path;
@@ -94,6 +94,7 @@ void cascadePID::setdroneid(int id){
 void cascadePID::setrate(double control_rate)
 {
     dt = 1.0/control_rate;
+    RPM_change_limit = 5000.0*(dt/0.005);
 }
 
 void cascadePID::Quat2EulerAngle(const Quaterniond& q_input, double& roll, double& pitch, double& yaw)
@@ -275,9 +276,9 @@ void cascadePID::RunController()
 
     double a_des_z = (KP_Z*Pos_error(2) + KD_Z*Vel_error(2) + KI_Z * z_intergral_val + Acc_des(2));
 
-    if(a_des_z > 4*g)
+    if(a_des_z > 1.5*g)
     {
-        a_des_z = 4*g;
+        a_des_z = 1.5*g;
     }else if(a_des_z<(-0.8*g)){
         a_des_z = -0.8*g;
     }
@@ -285,8 +286,8 @@ void cascadePID::RunController()
     double F_des_z = mass * (a_des_z+g);//
     Vector3d z_body;
     z_body << 0,0,1;
-    double current_tilt_angle = acos((R_body2world* z_body).dot(z_body));
-    double F_des = F_des_z / cos(current_tilt_angle);
+    double cos_tilt = (R_body2world * z_body).dot(z_body);
+    double F_des = F_des_z / std::max(cos_tilt, 0.3);
 
     // std::cout << "F_des_z = " << F_des_z << " "<< "F_des = " << F_des << std::endl;
 
@@ -298,8 +299,8 @@ void cascadePID::RunController()
     double acc_x_des = (KP_XY*Pos_error(0) + KD_XY*Vel_error(0) + Acc_des(0));
     double acc_y_des = (KP_XY*Pos_error(1) + KD_XY*Vel_error(1) + Acc_des(1));
 
-    // acc_x_des = std::max(std::min(acc_x_des, 10.0), -10.0);
-    // acc_y_des = std::max(std::min(acc_y_des, 10.0), -10.0);
+    acc_x_des = std::max(std::min(acc_x_des, 6.0), -6.0);
+    acc_y_des = std::max(std::min(acc_y_des, 6.0), -6.0);
 
     //second solution to calculate angle des 
     Eigen::Vector3d new_z_body, rotation_vec;
@@ -322,8 +323,8 @@ void cascadePID::RunController()
     new_z_body_inv << 0,-rotation_vec(2),rotation_vec(1),
                         rotation_vec(2),0,-rotation_vec(0),
                         -rotation_vec(1),rotation_vec(0),0;
-    double rotation_angle = acos(z_body.dot(new_z_body));
-    // rotation_angle = std::max(std::min(rotation_angle, 0.35*1.5), -0.35*1.5);//0.35*1.5
+    double rotation_angle = acos(std::max(-1.0, std::min(1.0, z_body.dot(new_z_body))));
+    rotation_angle = std::max(std::min(rotation_angle, 0.6), -0.6);
     I << 1,0,0,
         0,1,0,
         0,0,1;

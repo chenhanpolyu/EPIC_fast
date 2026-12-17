@@ -1,4 +1,5 @@
 
+#include <chrono>
 #include <nav_msgs/Odometry.h>
 #include <ros/ros.h>
 #include <sensor_msgs/Imu.h>
@@ -56,7 +57,7 @@ int main(int argc, char** argv)
     ros::Rate rate(simulation_rate);
     rate.sleep();
 
-    ros::Time last_time = ros::Time::now();
+    auto last_steady = std::chrono::steady_clock::now();
     while(n.ok())
     {
         ros::spinOnce();
@@ -64,9 +65,14 @@ int main(int argc, char** argv)
         quadrotor.setRPM(RPM_input);
 
         ros::Time now_time = ros::Time::now();
-        // ROS_INFO("dt = %lf", (now_time-last_time).toSec());
-        quadrotor.step_forward((now_time-last_time).toSec());
-        last_time = now_time;
+        auto now_steady = std::chrono::steady_clock::now();
+        double dt = std::chrono::duration<double>(now_steady - last_steady).count();
+        last_steady = now_steady;
+        if (dt <= 0.0 || dt > 0.05) {
+            ROS_WARN_THROTTLE(1.0, "[quadrotor_dynamics] Abnormal dt=%.4f s, clamping to nominal step", dt);
+            dt = 1.0 / simulation_rate;
+        }
+        quadrotor.step_forward(dt);
 
         //publish odometry
         nav_msgs::Odometry odom;

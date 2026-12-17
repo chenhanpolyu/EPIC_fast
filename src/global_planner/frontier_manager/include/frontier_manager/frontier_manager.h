@@ -60,6 +60,13 @@ struct ViewpointParam {
   float sample_pillar_min_height_, sample_pillar_max_height_,
       sample_pillar_min_radius_, sample_pillar_max_radius_,
       view_direction_range_;
+  // 候选视点要求的最小净空 (m)。窄巷道里自由空间净空可能只有 0.2~0.5m,
+  // 该值太大会把所有候选视点都过滤掉 -> 没有 frontier -> 直接 FINISH。
+  float min_clearance_;
+  // 性能: removeUnreachableViewpoints 里每个前沿簇最多测多少个视点簇
+  // (<=0 表示不限制, 保持原行为)。该检查要对每个视点做一次拓扑图搜索, 是
+  // 全局规划里的耗时大头之一。
+  int max_vp_cluster_test_;
   float fov_up_, fov_down_, lidar_pitch_;
   int consider_range_, global_recluster_size_, local_tsp_size_;
 };

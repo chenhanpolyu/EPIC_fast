@@ -1,7 +1,8 @@
 #topic param:
 odometry_topic: /quad_0/lidar_slam/odom
 cloud_topic: /quad0_pcl_render_node/cloud
-global_planning/w_vdir: 1.2
+# 这三个参数没用到
+global_planning/w_vdir: 0.0
 global_planning/w_yawdir: 0.0
 global_planning/w_firstnode: 0.2
 #viz
@@ -25,7 +26,7 @@ frontier/candidate_dphi: 0.26
 frontier/candidate_znum: 3
 lidar_perception/fov_up: 52.0
 lidar_perception/fov_down: -7.0
-lidar_perception/lidar_pitch: 40.0
+lidar_perception/lidar_pitch: 25.0
 lidar_perception/fov_viewpoint_up: 48.0
 lidar_perception/fov_viewpoint_down: -5.0
 lidar_perception/max_ray_length: 18
@@ -33,29 +34,37 @@ parallel_astar/update_connection_timeout: 0.002
 parallel_astar/insert_node_timeout: 0.002
 FrontierManager/cell_size: 0.4
 FrontierManager/noise_cell_range: 1
-FrontierManager/good_observation_direction_score: 0.8
-FrontierManager/good_observation_force_trust_length: 4.0
+FrontierManager/good_observation_direction_score: 0.3
+FrontierManager/good_observation_force_trust_length: 6.0
 FrontierManager/good_observation_trust_length: 12.0
 FrontierManager/update_length: 15.0 # 比trust_length长一点就行，多了没用
 FrontierManager/cluster_max_size: 7.5
 FrontierManager/cluster_min_size: 2.0
-FrontierManager/cluster_min_radius: 1.0 # DBSCAN 判断邻居的阈值
+FrontierManager/cluster_min_radius: 2.0 # DBSCAN 判断邻居的阈值
 FrontierManager/cluster_direction_radius: 0.15 # cos(theta) > cluster_direction_radius
-FrontierManager/cluster_minmum_point_num: 5
+FrontierManager/cluster_minmum_point_num: 10
 # 柱形采样
-ViewpointManager/sample_pillar_min_height: 1.0
+ViewpointManager/sample_pillar_min_height: 0.5
 ViewpointManager/sample_pillar_max_height: 3.5
 ViewpointManager/sample_pillar_height_layer_num: 3
 ViewpointManager/sample_pillar_min_radius: 1.5
-ViewpointManager/sample_pillar_max_radius: 4.0
-ViewpointManager/sample_pillar_radius_layer_num: 3
+ViewpointManager/sample_pillar_max_radius: 6.0
+ViewpointManager/sample_pillar_radius_layer_num: 4
 ViewpointManager/sample_pillar_circle_sample_num: 8
-ViewpointManager/local_tsp_size: 20
+ViewpointManager/local_tsp_size: 15
 # area
 box_num: 1
 box_0/down: [-10.0, -6.0, -0.2]
 box_0/up: [182.0, 150.2, 3.8]
 dead_area_num: 0
+# 探索结束 / 任务超时后的返航点(不写会报警并回落到未初始化值)
+home: [5.0, 0.0, 1.5]
+# 任务最长时长(s), 超过后返航
+task_max_duration: 600.0
+# 预设探索起始点: 取消注释即可让无人机启动后自动飞到该点并开始探索
+# (不设置则保持原行为: 等 RViz 里的 2D Nav Goal 手动触发)
+# exploration_start: [5.0, 0.0, 1.5]
+# exploration_start_reach_dis: 1.0
 # trajectory param
 max_traj_len: 10.0
 DilateRadiusSoft: 0.6 # minco threshold
@@ -75,11 +84,27 @@ SpeedEps: 0.0001
 WeightT: 2000.0
 WeightSafeT: 400.0
 # [pos_weight, vel_weight, omg_weight, theta_weight, thrust_weight]
-ChiVec: [2.0e+5, 1.5e+4, 1.0e+4, 1.0e+5, 1.0e+5]
+ChiVec: [2.0e+5, 6.0e+4, 1.0e+4, 1.0e+5, 1.0e+5]
 SmoothingEps: 0.015
 IntegralIntervs: 32
 RelCostTol: 1.0e-6
 #param for yaw opt
-yaw_max_vel: 4.0
+yaw_max_vel: 2.0
 yaw_rho_vis: 10000.0
-yaw_time_fwd: 3.0
+yaw_time_fwd: 2.0
+
+# ===== 虚拟门 & 探索起始点 (狭窄隧道/地下巷道适配) =====
+# 虚拟门是圆形平面(圆盘), 由圆心 center、半径 radius、法向量 normal 定义。
+# 探索阶段无人机不会规划穿过任何虚拟门的全局路径, 可用来封闭巷道入口, 防止无人机飞出。
+# virtual_door_num: 1
+# door_0/center: [0.0, 0.0, 1.0]
+# door_0/radius: 1.5
+# door_0/normal: [1.0, 0.0, 0.0]
+# 判定穿越时在半径上额外增加的安全裕度(可选, 默认0)
+# virtual_door_margin: 0.0
+
+# 预设探索起始点: 无人机先自主飞行到该点, 再开始自主探索。
+# 飞往起始点的这段允许穿过虚拟门(例如从巷道外飞入)。不设置则退化为手动触发探索。
+# exploration_start: [-12.0, 0.0, 1.0]
+# 到达起始点的判定距离(可选, 默认1.0)
+# exploration_start_reach_dis: 1.0

@@ -16,10 +16,14 @@ namespace fast_planner {
 BubbleAstar::BubbleAstar() {}
 
 BubbleAstar::~BubbleAstar() {
-  for (int i = 0; i < allocate_num_; i++) {
-    delete path_node_pool_[i]->safe_bubble;
-    delete path_node_pool_[i];
+  for (auto *node : path_node_pool_) {
+    delete node;
   }
+  path_node_pool_.clear();
+  for (auto *bubble : bubble_node_pool_) {
+    delete bubble;
+  }
+  bubble_node_pool_.clear();
 }
 
 void Bubble::init(double radius2_, PointType center_) {
@@ -315,6 +319,10 @@ int BubbleAstar::search(const Vector3f &start_pt, const Vector3f &end_pt,
           safe_check_cost_ += (ros::Time::now() - safeCheck_start).toSec();
           if (!safe)
             continue;
+          // The connection between two adjacent grid nodes must not cross a
+          // virtual door.
+          if (lidar_map_interface_->isSegmentCrossDoor(cur_pos, nbr_pos))
+            continue;
           double tmp_g_score = step.norm() + cur_node->g_score;
           auto node_iter = open_set_map_.find(neighbor->index);
           if (node_iter == open_set_map_.end()) {
@@ -397,7 +405,14 @@ void BubbleAstar::backtrack(const GridNodePtr &end_node,
       // if (r_corridor > safe_distance_) {
       //     // bubble_path_shortened.pop_back();
       // }
-      if (a + b > c)
+      // Do not shortcut across a virtual door.
+      const auto &p_cur = pt->safe_bubble->position;
+      const auto &p_prev = bubble_path_shortened[bubble_path_shortened.size() - 2]
+                               ->safe_bubble->position;
+      bool cross_door = lidar_map_interface_->isSegmentCrossDoor(
+          Eigen::Vector3f(p_prev.x, p_prev.y, p_prev.z),
+          Eigen::Vector3f(p_cur.x, p_cur.y, p_cur.z));
+      if (a + b > c && !cross_door)
         bubble_path_shortened.pop_back();
     }
     bubble_path_shortened.emplace_back(pt);
